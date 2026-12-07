@@ -354,7 +354,7 @@ class MirainimeProvider : MainAPI() {
                    clean.contains("mirainime.com/embed/")
         }
 
-        suspend fun addDirectLink(label: String, qualityVal: Int, url: String, reqReferer: String) {
+        suspend fun addDirectLink(label: String, qualityVal: Int, url: String) {
             val cleanUrl = fixUrl(url)
             if (cleanUrl.isBlank() || cleanUrl.contains("javascript:") || !cleanUrl.startsWith("http")) return
             if (isHtmlWebpageUrl(cleanUrl)) return
@@ -385,7 +385,7 @@ class MirainimeProvider : MainAPI() {
             if (addedUrls.contains(cleanUrl)) return
 
             if (isDirectVideoUrl(cleanUrl) && !isHtmlWebpageUrl(cleanUrl)) {
-                addDirectLink(qualityLabel, qualityVal, cleanUrl, reqReferer)
+                addDirectLink(qualityLabel, qualityVal, cleanUrl)
             } else if (!isHtmlWebpageUrl(cleanUrl)) {
                 val loaded = loadExtractor(cleanUrl, reqReferer, subtitleCallback, callback)
                 if (loaded) {
@@ -395,62 +395,92 @@ class MirainimeProvider : MainAPI() {
             }
         }
 
-        // 1. Fetch Episode Page to extract real slug and streamToken from window.b2PlayerOptions
+        // 1. Visit Episode Page: Extract CSRF Token, Episode ID, real slug, and streamTokens
         val epPageUrls = listOf(
             "$mainUrl/anime/$urlSlug/episode/$epNum",
             "$mainUrl/anime/$urlSlug-sub-indo/episode/$epNum"
         ).distinct()
 
         var realSlug: String = urlSlug
+        var epId: String? = null
+        var csrfToken: String? = null
         var xStreamToken: String? = null
-
-        fun extractStreamTokenFromScript(scriptHtml: String, ep: Int): String? {
-            if (!scriptHtml.contains("window.b2PlayerOptions")) return null
-            val jsonString = Regex("window\\.b2PlayerOptions\\s*=\\s*(\\{.*?\\});", RegexOption.DOT_MATCHES_ALL)
-                .find(scriptHtml)?.groupValues?.get(1) ?: return null
-            return try {
-                val rootNode = jsonMapper.readTree(jsonString)
-                realSlug = rootNode.get("slug")?.asText()?.ifBlank { null } ?: realSlug
-                val tokensNode = rootNode.get("streamTokens")
-                val exp = tokensNode?.get("exp")?.asText()
-                val sigsNode = tokensNode?.get("sigs")
-                val sig = sigsNode?.get(ep.toString())?.asText()
-                    ?: sigsNode?.fields()?.asSequence()?.firstOrNull()?.value?.asText()
-
-                if (!exp.isNullOrBlank() && !sig.isNullOrBlank()) {
-                    "$exp.$sig"
-                } else null
-            } catch (e: Exception) {
-                null
-            }
-        }
 
         for (epPageUrl in epPageUrls) {
             try {
-                val epDoc = app.get(epPageUrl, headers = desktopHeaders).document
-                val epScripts = epDoc.select("script")
+                val epRes = app.get(epPageUrl, headers = desktopHeaders)
+                val epDoc = epRes.document
+                val epHtml = epDoc.html()
 
+                // Extract CSRF Token
+                csrfToken = epDoc.selectFirst("meta[name=csrf-token]")?.attr("content")?.ifBlank { null }
+                    ?: Regex("<meta name=\"csrf-token\" content=\"([^\"]+)\"").find(epHtml)?.groupValues?.get(1)
+
+                // Extract Episode ID
+                epId = epDoc.selectFirst("[data-episode-id]")?.attr("data-episode-id")?.ifBlank { null }
+                    ?: Regex("data-episode-id=\"(\\d+)\"").find(epHtml)?.groupValues?.get(1)
+
+                // Extract window.b2PlayerOptions script for realSlug and streamTokens (exp & sig)
+                val epScripts = epDoc.select("script")
                 for (script in epScripts) {
                     val scriptText = script.html()
-                    val token = extractStreamTokenFromScript(scriptText, epNum)
-                    if (token != null) {
-                        xStreamToken = token
-                        break
+                    if (scriptText.contains("window.b2PlayerOptions")) {
+                        val jsonString = Regex("window\\.b2PlayerOptions\\s*=\\s*(\\{.*?\\});", RegexOption.DOT_MATCHES_ALL)
+                            .find(scriptText)?.groupValues?.get(1)
+                        if (jsonString != null) {
+                            try {
+                                val jsonNode = jsonMapper.readTree(jsonString)
+                                realSlug = jsonNode.get("slug")?.asText()?.ifBlank { null } ?: realSlug
+                                val tokensNode = jsonNode.get("streamTokens")
+                                val exp = tokensNode?.get("exp")?.asText()
+                                val sigsNode = tokensNode?.get("sigs")
+                                val sig = sigsNode?.get(epNum.toString())?.asText()
+                                    ?: sigsNode?.fields()?.asSequence()?.firstOrNull()?.value?.asText()
+
+                                if (!exp.isNullOrBlank() && !sig.isNullOrBlank()) {
+                                    xStreamToken = "$exp.$sig"
+                                }
+                            } catch (e: Exception) {
+                                // Ignore json parse error
+                            }
+                        }
                     }
                 }
 
                 if (xStreamToken == null) {
-                    val epHtml = epDoc.html()
-                    xStreamToken = Regex("\\d{10}\\.[a-zA-Z0-9_-]+")
-                        .find(epHtml)?.value
+                    xStreamToken = Regex("\\d{10}\\.[a-zA-Z0-9_-]+").find(epHtml)?.value
                 }
-                if (xStreamToken != null) break
+
+                if (!csrfToken.isNullOrBlank() || !epId.isNullOrBlank()) break
             } catch (e: Exception) {
                 // Ignore epPageUrl fetch error
             }
         }
 
-        // 2. Fetch /streams API Endpoint
+        // 2. Unlock Player Gate via POST /player/gate/ad
+        if (!epId.isNullOrBlank()) {
+            try {
+                val gateHeaders = mutableMapOf(
+                    "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+                    "Accept" to "application/json",
+                    "X-Requested-With" to "XMLHttpRequest",
+                    "Referer" to "$mainUrl/anime/$realSlug/episode/$epNum"
+                )
+                if (!csrfToken.isNullOrBlank()) {
+                    gateHeaders["X-CSRF-TOKEN"] = csrfToken
+                }
+
+                app.post(
+                    "$mainUrl/player/gate/ad",
+                    json = mapOf("episode_id" to epId),
+                    headers = gateHeaders
+                )
+            } catch (e: Exception) {
+                // Ignore gate unlock error
+            }
+        }
+
+        // 3. Fetch /streams API Endpoint
         val candidateSlugs = listOf(realSlug, urlSlug, "$urlSlug-sub-indo").distinct()
         for (s in candidateSlugs) {
             val streamsUrl = "$mainUrl/anime/$s/episode/$epNum/streams"
@@ -469,9 +499,9 @@ class MirainimeProvider : MainAPI() {
                 if (streamsResponseText.contains("gdriveSources") || streamsResponseText.contains("sources") || streamsResponseText.contains("hlsUrl")) {
                     val streamsData: MiraiStreamsResponse = jsonMapper.readValue(streamsResponseText)
 
-                    // Add hlsUrl if available
+                    // Add HLS Master stream if available
                     if (!streamsData.hlsUrl.isNullOrBlank()) {
-                        addDirectLink("Auto (HLS)", Qualities.Unknown.value, streamsData.hlsUrl, "$mainUrl/anime/$s/episode/$epNum")
+                        addDirectLink("Auto (HLS)", Qualities.Unknown.value, streamsData.hlsUrl)
                     }
 
                     val allStreamItems = mutableListOf<MiraiStreamItem>()
@@ -505,7 +535,7 @@ class MirainimeProvider : MainAPI() {
             }
         }
 
-        // 3. Fetch Embed Page: https://mirainime.com/embed/$slug/$epNum
+        // 4. Fetch Embed Page: https://mirainime.com/embed/$slug/$epNum
         val embedUrls = candidateSlugs.map { "$mainUrl/embed/$it/$epNum" }.distinct()
         for (embedUrl in embedUrls) {
             try {
@@ -551,7 +581,7 @@ class MirainimeProvider : MainAPI() {
             }
         }
 
-        // 4. Fetch Download Page: https://mirainime.com/anime/$slug/episode/$epNum/download
+        // 5. Fetch Download Page: https://mirainime.com/anime/$slug/episode/$epNum/download
         val downloadUrls = candidateSlugs.map { "$mainUrl/anime/$it/episode/$epNum/download" }.distinct()
         for (dlUrl in downloadUrls) {
             try {

@@ -202,7 +202,40 @@ class KuronimeProvider : MainAPI() {
     ): Boolean {
         val slug = data.trimEnd('/').substringAfterLast('/')
         val url = fetchStream(slug, data)?.url ?: return false
-        M3u8Helper.generateM3u8(name, url, "$mainUrl/").forEach(callback)
+
+        val headers = mapOf(
+            "Referer" to "$mainUrl/",
+            "Origin" to mainUrl,
+            "User-Agent" to USER_AGENT
+        )
+
+        // 1. Primary Master M3U8 Playlist (Auto) - preserves HLS master audio tracks (#EXT-X-MEDIA:TYPE=AUDIO)
+        callback(
+            newExtractorLink(
+                name,
+                "$name Auto",
+                url,
+                ExtractorLinkType.M3U8
+            ) {
+                this.referer = "$mainUrl/"
+                this.headers = headers
+            }
+        )
+
+        // 2. Extracted M3U8 quality variants with full headers and M3U8 link type
+        M3u8Helper.generateM3u8(name, url, "$mainUrl/", headers = headers).forEach { link ->
+            callback(
+                ExtractorLink(
+                    source = link.source,
+                    name = link.name,
+                    url = link.url,
+                    referer = link.referer,
+                    quality = link.quality,
+                    type = ExtractorLinkType.M3U8,
+                    headers = headers
+                )
+            )
+        }
         return true
     }
 

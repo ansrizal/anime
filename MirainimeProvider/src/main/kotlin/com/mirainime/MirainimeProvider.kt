@@ -312,7 +312,8 @@ class MirainimeProvider : MainAPI() {
 
     data class MiraiStreamsResponse(
         @JsonProperty("sources") val sources: List<MiraiStreamItem>? = null,
-        @JsonProperty("gdriveSources") val gdriveSources: List<MiraiStreamItem>? = null
+        @JsonProperty("gdriveSources") val gdriveSources: List<MiraiStreamItem>? = null,
+        @JsonProperty("hlsUrl") val hlsUrl: String? = null
     )
 
     override suspend fun loadLinks(
@@ -339,8 +340,10 @@ class MirainimeProvider : MainAPI() {
                    clean.contains("arianeglenys") ||
                    clean.contains("suzune") ||
                    clean.contains("ichinose") ||
+                   clean.contains("kurapika") ||
                    clean.contains("b2.mirainime") ||
-                   clean.contains("dl.mirainime")
+                   clean.contains("dl.mirainime") ||
+                   clean.contains("my.id")
         }
 
         fun isHtmlWebpageUrl(url: String): Boolean {
@@ -392,7 +395,7 @@ class MirainimeProvider : MainAPI() {
             }
         }
 
-        // 1. Fetch Episode Page to extract real slug and streamToken
+        // 1. Fetch Episode Page to extract real slug and streamToken from window.b2PlayerOptions
         val epPageUrls = listOf(
             "$mainUrl/anime/$urlSlug/episode/$epNum",
             "$mainUrl/anime/$urlSlug-sub-indo/episode/$epNum"
@@ -401,33 +404,44 @@ class MirainimeProvider : MainAPI() {
         var realSlug: String = urlSlug
         var xStreamToken: String? = null
 
+        fun extractStreamTokenFromScript(scriptHtml: String, ep: Int): String? {
+            if (!scriptHtml.contains("window.b2PlayerOptions")) return null
+            val jsonString = Regex("window\\.b2PlayerOptions\\s*=\\s*(\\{.*?\\});", RegexOption.DOT_MATCHES_ALL)
+                .find(scriptHtml)?.groupValues?.get(1) ?: return null
+            return try {
+                val rootNode = jsonMapper.readTree(jsonString)
+                realSlug = rootNode.get("slug")?.asText()?.ifBlank { null } ?: realSlug
+                val tokensNode = rootNode.get("streamTokens")
+                val exp = tokensNode?.get("exp")?.asText()
+                val sigsNode = tokensNode?.get("sigs")
+                val sig = sigsNode?.get(ep.toString())?.asText()
+                    ?: sigsNode?.fields()?.asSequence()?.firstOrNull()?.value?.asText()
+
+                if (!exp.isNullOrBlank() && !sig.isNullOrBlank()) {
+                    "$exp.$sig"
+                } else null
+            } catch (e: Exception) {
+                null
+            }
+        }
+
         for (epPageUrl in epPageUrls) {
             try {
                 val epDoc = app.get(epPageUrl, headers = desktopHeaders).document
-                val epScript = epDoc.select("script").firstOrNull { it.html().contains("window.b2PlayerOptions") }?.html()
+                val epScripts = epDoc.select("script")
 
-                if (epScript != null) {
-                    val jsonString = Regex("window\\.b2PlayerOptions\\s*=\\s*(\\{.*?\\});", RegexOption.DOT_MATCHES_ALL)
-                        .find(epScript)?.groupValues?.get(1)
-                    if (jsonString != null) {
-                        try {
-                            val jsonNode = jsonMapper.readTree(jsonString)
-                            realSlug = jsonNode.get("slug")?.asText()?.ifBlank { null } ?: realSlug
-                            val tokensNode = jsonNode.get("streamTokens")
-                            val exp = tokensNode?.get("exp")?.asText()
-                            val sig = tokensNode?.get("sigs")?.get(epNum.toString())?.asText()
-                            if (!exp.isNullOrBlank() && !sig.isNullOrBlank()) {
-                                xStreamToken = "$exp.$sig"
-                            }
-                        } catch (e: Exception) {
-                            // Ignore JSON parse error
-                        }
+                for (script in epScripts) {
+                    val scriptText = script.html()
+                    val token = extractStreamTokenFromScript(scriptText, epNum)
+                    if (token != null) {
+                        xStreamToken = token
+                        break
                     }
                 }
 
                 if (xStreamToken == null) {
                     val epHtml = epDoc.html()
-                    xStreamToken = Regex("1796\\d+\\.[a-zA-Z0-9_-]+")
+                    xStreamToken = Regex("\\d{10}\\.[a-zA-Z0-9_-]+")
                         .find(epHtml)?.value
                 }
                 if (xStreamToken != null) break
@@ -452,8 +466,13 @@ class MirainimeProvider : MainAPI() {
 
             try {
                 val streamsResponseText = app.get(streamsUrl, headers = streamsHeaders).text
-                if (streamsResponseText.contains("gdriveSources") || streamsResponseText.contains("sources")) {
+                if (streamsResponseText.contains("gdriveSources") || streamsResponseText.contains("sources") || streamsResponseText.contains("hlsUrl")) {
                     val streamsData: MiraiStreamsResponse = jsonMapper.readValue(streamsResponseText)
+
+                    // Add hlsUrl if available
+                    if (!streamsData.hlsUrl.isNullOrBlank()) {
+                        addDirectLink("Auto (HLS)", Qualities.Unknown.value, streamsData.hlsUrl, "$mainUrl/anime/$s/episode/$epNum")
+                    }
 
                     val allStreamItems = mutableListOf<MiraiStreamItem>()
                     streamsData.gdriveSources?.let { allStreamItems.addAll(it) }

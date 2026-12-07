@@ -330,10 +330,10 @@ class MirainimeProvider : MainAPI() {
         var foundLinks = false
         val addedUrls = mutableSetOf<String>()
 
-        suspend fun addDirectLink(label: String, qualityVal: Int, url: String) {
+        suspend fun addDirectLink(label: String, qualityVal: Int, url: String, reqReferer: String) {
             val cleanUrl = fixUrl(url)
             if (cleanUrl.isNotBlank() && !cleanUrl.contains("javascript:") && addedUrls.add(cleanUrl)) {
-                val linkType = if (cleanUrl.contains(".m3u8")) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                val linkType = if (cleanUrl.contains(".m3u8")) ExtractorLinkType.M3U8 else INFER_TYPE
                 callback(
                     newExtractorLink(
                         "Mirainime",
@@ -342,15 +342,18 @@ class MirainimeProvider : MainAPI() {
                         linkType
                     ) {
                         this.quality = qualityVal
-                        this.referer = "$mainUrl/"
-                        this.headers = desktopHeaders
+                        this.referer = reqReferer
+                        this.headers = mapOf(
+                            "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+                            "Referer" to reqReferer
+                        )
                     }
                 )
                 foundLinks = true
             }
         }
 
-        suspend fun processExtractorOrLink(url: String, qualityVal: Int, qualityLabel: String) {
+        suspend fun processExtractorOrLink(url: String, qualityVal: Int, qualityLabel: String, reqReferer: String) {
             val cleanUrl = fixUrl(url)
             if (cleanUrl.isBlank() || cleanUrl.contains("javascript:") || !cleanUrl.startsWith("http")) return
             if (addedUrls.contains(cleanUrl)) return
@@ -358,15 +361,15 @@ class MirainimeProvider : MainAPI() {
             if (cleanUrl.contains(".m3u8") || cleanUrl.contains(".mp4") || cleanUrl.contains(".mkv") ||
                 cleanUrl.contains("inline=true") || cleanUrl.contains("file=") ||
                 cleanUrl.contains("b2.") || cleanUrl.contains("b3.") || cleanUrl.contains("mirror.")) {
-                addDirectLink(qualityLabel, qualityVal, cleanUrl)
+                addDirectLink(qualityLabel, qualityVal, cleanUrl, reqReferer)
             } else {
-                val loaded = loadExtractor(cleanUrl, "$mainUrl/", subtitleCallback, callback)
+                val loaded = loadExtractor(cleanUrl, reqReferer, subtitleCallback, callback)
                 if (loaded) {
                     addedUrls.add(cleanUrl)
                     foundLinks = true
                 } else {
                     if (cleanUrl.contains("download") || cleanUrl.contains("stream") || cleanUrl.contains("file")) {
-                        addDirectLink(qualityLabel, qualityVal, cleanUrl)
+                        addDirectLink(qualityLabel, qualityVal, cleanUrl, reqReferer)
                     }
                 }
             }
@@ -438,12 +441,12 @@ class MirainimeProvider : MainAPI() {
                 }
 
                 if (!item.url.isNullOrBlank()) {
-                    processExtractorOrLink(item.url, qVal, resLabel)
+                    processExtractorOrLink(item.url, qVal, resLabel, epPageUrl)
                 }
 
                 item.alternates?.forEach { alt ->
                     if (!alt.url.isNullOrBlank()) {
-                        processExtractorOrLink(alt.url, qVal, "$resLabel (Mirror)")
+                        processExtractorOrLink(alt.url, qVal, "$resLabel (Server 2)", epPageUrl)
                     }
                 }
             }
@@ -479,7 +482,7 @@ class MirainimeProvider : MainAPI() {
                             else -> Qualities.P720.value to "720p"
                         }
                     }
-                    processExtractorOrLink(mediaUrl, qVal, qLabel)
+                    processExtractorOrLink(mediaUrl, qVal, qLabel, embedUrl)
                 }
 
                 for (elem in embedDoc.select("video source[src], source[src], video[src], iframe[src]")) {
@@ -493,7 +496,7 @@ class MirainimeProvider : MainAPI() {
                             "360" -> Qualities.P360.value to "360p"
                             else -> Qualities.P720.value to "720p"
                         }
-                        processExtractorOrLink(src, qVal, qLabel)
+                        processExtractorOrLink(src, qVal, qLabel, embedUrl)
                     }
                 }
             } catch (e: Exception) {
@@ -526,7 +529,7 @@ class MirainimeProvider : MainAPI() {
                             combinedText.contains("360") -> Qualities.P360.value to "360p"
                             else -> Qualities.Unknown.value to "HD"
                         }
-                        processExtractorOrLink(href, qVal, qLabel)
+                        processExtractorOrLink(href, qVal, qLabel, dlUrl)
                     }
                 }
             } catch (e: Exception) {

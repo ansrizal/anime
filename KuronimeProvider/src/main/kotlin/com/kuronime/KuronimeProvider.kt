@@ -21,6 +21,8 @@ import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import org.jsoup.nodes.Element
+import org.jsoup.nodes.Document
+import com.lagradost.cloudstream3.utils.AppUtils.toJson
 import java.net.URI
 import java.util.ArrayList
 import org.jsoup.select.Elements
@@ -43,7 +45,7 @@ import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
-class Kuronime : MainAPI() {
+class KuronimeProvider : MainAPI() {
     override var mainUrl = "https://kuronime.sbs"
     override var name = "Kuronime"
     override val hasMainPage = true

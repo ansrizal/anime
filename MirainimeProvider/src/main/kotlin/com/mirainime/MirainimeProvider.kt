@@ -300,6 +300,21 @@ class MirainimeProvider : MainAPI() {
         }
     }
 
+    data class MiraiAlternate(
+        @JsonProperty("url") val url: String? = null
+    )
+
+    data class MiraiStreamItem(
+        @JsonProperty("resolution") val resolution: String? = null,
+        @JsonProperty("url") val url: String? = null,
+        @JsonProperty("alternates") val alternates: List<MiraiAlternate>? = null
+    )
+
+    data class MiraiStreamsResponse(
+        @JsonProperty("sources") val sources: List<MiraiStreamItem>? = null,
+        @JsonProperty("gdriveSources") val gdriveSources: List<MiraiStreamItem>? = null
+    )
+
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
@@ -351,7 +366,66 @@ class MirainimeProvider : MainAPI() {
             }
         }
 
-        // 1. Check Embed Page: https://mirainime.com/embed/$slug/$epNum
+        // 1. Primary Method: Fetch /streams API endpoint (e.g. https://mirainime.com/anime/one-piece/episode/2/streams)
+        val epPageUrl = "$mainUrl/anime/$slug/episode/$epNum"
+        var streamToken: String? = null
+
+        try {
+            val epDoc = app.get(epPageUrl, headers = desktopHeaders).document
+            val epHtml = epDoc.html()
+
+            streamToken = Regex("1796\\d+\\.[a-zA-Z0-9]+")
+                .find(epHtml)?.value
+                ?: Regex("[\"']?x-stream-token[\"']?\\s*:\\s*[\"']([^\"']+)[\"']").find(epHtml)?.groupValues?.get(1)
+                ?: Regex("stream-token[\"']?\\s*:\\s*[\"']([^\"']+)[\"']").find(epHtml)?.groupValues?.get(1)
+        } catch (e: Exception) {
+            // Ignore epDoc fetch error
+        }
+
+        val streamsUrl = "$mainUrl/anime/$slug/episode/$epNum/streams"
+        val streamsHeaders = mutableMapOf(
+            "Accept" to "application/json",
+            "X-Requested-With" to "XMLHttpRequest",
+            "Referer" to epPageUrl,
+            "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        )
+        if (!streamToken.isNullOrBlank()) {
+            streamsHeaders["X-Stream-Token"] = streamToken
+        }
+
+        try {
+            val streamsResponseText = app.get(streamsUrl, headers = streamsHeaders).text
+            val streamsData: MiraiStreamsResponse = jsonMapper.readValue(streamsResponseText)
+
+            val allStreamItems = mutableListOf<MiraiStreamItem>()
+            streamsData.gdriveSources?.let { allStreamItems.addAll(it) }
+            streamsData.sources?.let { allStreamItems.addAll(it) }
+
+            for (item in allStreamItems) {
+                val resLabel = item.resolution?.ifBlank { null } ?: "720p"
+                val qVal = when {
+                    resLabel.contains("1080") -> Qualities.P1080.value
+                    resLabel.contains("720") -> Qualities.P720.value
+                    resLabel.contains("480") -> Qualities.P480.value
+                    resLabel.contains("360") -> Qualities.P360.value
+                    else -> Qualities.P720.value
+                }
+
+                if (!item.url.isNullOrBlank()) {
+                    processExtractorOrLink(item.url, qVal, resLabel)
+                }
+
+                item.alternates?.forEach { alt ->
+                    if (!alt.url.isNullOrBlank()) {
+                        processExtractorOrLink(alt.url, qVal, "$resLabel (Mirror)")
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            // Ignore /streams API error
+        }
+
+        // 2. Secondary Method: Fetch Embed Page (https://mirainime.com/embed/$slug/$epNum)
         val embedUrls = listOf(
             "$mainUrl/embed/$slug/$epNum",
             "$mainUrl/embed/$slug-sub-indo/$epNum"
@@ -359,11 +433,10 @@ class MirainimeProvider : MainAPI() {
 
         for (embedUrl in embedUrls) {
             try {
-                val embedResponse = app.get(embedUrl, headers = desktopHeaders)
-                val embedDoc = embedResponse.document
+                val embedDoc = app.get(embedUrl, headers = desktopHeaders).document
                 val embedHtml = embedDoc.html()
 
-                // Check for Plyr / JS source config in embed HTML: { src: "...", size: 720 }
+                // Check Plyr / JS source config in embed HTML: { src: "...", size: 720 }
                 val srcSizeRegex = Regex("[\"']?src[\"']?\\s*:\\s*[\"'](https?://[^\"']+)[\"'](?:\\s*,\\s*[\"']?type[\"']?\\s*:\\s*[\"'][^\"']+[\"'])?(?:\\s*,\\s*[\"']?size[\"']?\\s*:\\s*(\\d+))?")
                 srcSizeRegex.findAll(embedHtml).forEach { match ->
                     val mediaUrl = match.groupValues[1]
@@ -410,7 +483,7 @@ class MirainimeProvider : MainAPI() {
             }
         }
 
-        // 2. Check Download Page: https://mirainime.com/anime/$slug/episode/$epNum/download
+        // 3. Tertiary Method: Fetch Download Page (https://mirainime.com/anime/$slug/episode/$epNum/download)
         val downloadUrls = listOf(
             if (data.endsWith("/download")) data else "$data/download",
             "$mainUrl/anime/$slug/episode/$epNum/download",
@@ -441,19 +514,6 @@ class MirainimeProvider : MainAPI() {
             } catch (e: Exception) {
                 // Ignore download fetch error
             }
-        }
-
-        // 3. Check Episode Detail Page
-        try {
-            val epDoc = app.get(data, headers = desktopHeaders).document
-            for (elem in epDoc.select("iframe[src], video source[src], source[src]")) {
-                val src = fixUrl(elem.attr("src"))
-                if (src.isNotBlank() && !src.contains("about:blank") && !src.contains("mirainime.com/embed")) {
-                    processExtractorOrLink(src, Qualities.P720.value, "720p")
-                }
-            }
-        } catch (e: Exception) {
-            // Ignore episode doc error
         }
 
         return foundLinks

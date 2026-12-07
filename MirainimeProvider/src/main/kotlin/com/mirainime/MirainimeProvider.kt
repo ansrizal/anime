@@ -1,6 +1,7 @@
 package com.mirainime
 
 import com.fasterxml.jackson.annotation.JsonProperty
+import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
 import com.lagradost.cloudstream3.*
@@ -85,9 +86,15 @@ class MirainimeProvider : MainAPI() {
             ?: img?.attr("data-src")
             ?: img?.attr("data-lazy-src")
 
+        val fullText = this.text()
+        val epMatch = Regex("(?i)(?:EP|Episode)?\\s*(\\d+)\\s*(?:Episode|EP)?").find(fullText)
+        val epNum = epMatch?.groupValues?.get(1)?.toIntOrNull()
+
         return newAnimeSearchResponse(title.trim(), href, TvType.Anime) {
             this.posterUrl = fixUrlNull(posterUrl)
-            this.dubStatus = mutableSetOf(DubStatus.Subbed)
+            if (epNum != null) {
+                this.addSub(epNum)
+            }
         }
     }
 
@@ -99,7 +106,8 @@ class MirainimeProvider : MainAPI() {
         @JsonProperty("status") val status: String? = null,
         @JsonProperty("year") val year: String? = null,
         @JsonProperty("type") val type: String? = null,
-        @JsonProperty("episode_url") val episodeUrl: String? = null
+        @JsonProperty("episode_url") val episodeUrl: String? = null,
+        @JsonProperty("episode_label") val episodeLabel: String? = null
     )
 
     override suspend fun quickSearch(query: String): List<SearchResponse> {
@@ -111,8 +119,12 @@ class MirainimeProvider : MainAPI() {
                 val title = item.title ?: return@mapNotNull null
                 val itemUrl = item.url ?: item.episodeUrl ?: return@mapNotNull null
                 val cleanUrl = getProperAnimeLink(itemUrl)
+                val epNum = item.episodeLabel?.let { Regex("(\\d+)").find(it)?.groupValues?.get(1)?.toIntOrNull() }
                 newAnimeSearchResponse(title, cleanUrl, TvType.Anime) {
                     this.posterUrl = fixUrlNull(item.poster)
+                    if (epNum != null) {
+                        this.addSub(epNum)
+                    }
                 }
             }
         } catch (e: Exception) {
@@ -184,21 +196,20 @@ class MirainimeProvider : MainAPI() {
             else -> ShowStatus.Completed
         }
 
+        val slug = animeUrl.substringAfter("/anime/").trim('/')
         val episodesList = mutableListOf<Episode>()
 
-        // Try extracting b2PlayerOptions script JSON if present
-        val scriptText = document.select("script").firstOrNull { it.html().contains("window.b2PlayerOptions") }?.html()
-        if (scriptText != null) {
+        fun parsePlayerOptionsScript(scriptHtml: String) {
             val jsonString = Regex("window\\.b2PlayerOptions\\s*=\\s*(\\{.*?\\});", RegexOption.DOT_MATCHES_ALL)
-                .find(scriptText)?.groupValues?.get(1)
+                .find(scriptHtml)?.groupValues?.get(1)
             if (jsonString != null) {
                 try {
                     val playerOptions: B2PlayerOptions = jsonMapper.readValue(jsonString)
-                    val slug = playerOptions.slug ?: animeUrl.substringAfter("/anime/").trim('/')
+                    val epSlug = playerOptions.slug ?: slug
                     playerOptions.episodes?.forEach { ep ->
                         val epNum = ep.episodeNumber ?: return@forEach
-                        val epTitle = ep.title ?: "Episode $epNum"
-                        val epUrl = "$mainUrl/anime/$slug/episode/$epNum"
+                        val epTitle = ep.title?.ifBlank { null } ?: "Episode $epNum"
+                        val epUrl = "$mainUrl/anime/$epSlug/episode/$epNum"
                         episodesList.add(
                             newEpisode(epUrl) {
                                 this.name = epTitle
@@ -207,12 +218,31 @@ class MirainimeProvider : MainAPI() {
                         )
                     }
                 } catch (e: Exception) {
-                    // Fallback to DOM parsing
+                    // Ignore JSON parse errors
                 }
             }
         }
 
-        // Fallback DOM episode extraction if b2PlayerOptions failed or was empty
+        // 1. Try parsing b2PlayerOptions script from anime detail document
+        document.select("script").firstOrNull { it.html().contains("window.b2PlayerOptions") }?.html()?.let {
+            parsePlayerOptionsScript(it)
+        }
+
+        // 2. Fetch the first episode page where window.b2PlayerOptions embeds all episodes (e.g. 1180 episodes for One Piece)
+        if (episodesList.size < 100) {
+            val firstEpUrl = document.selectFirst("a[href*=\"/episode/\"]")?.attr("href")?.let { fixUrl(it) }
+                ?: "$mainUrl/anime/$slug/episode/1"
+            try {
+                val epDoc = app.get(firstEpUrl).document
+                epDoc.select("script").firstOrNull { it.html().contains("window.b2PlayerOptions") }?.html()?.let {
+                    parsePlayerOptionsScript(it)
+                }
+            } catch (e: Exception) {
+                // Ignore fetch error
+            }
+        }
+
+        // 3. Fallback DOM episode extraction if b2PlayerOptions is still empty
         if (episodesList.isEmpty()) {
             document.select("a[href*=\"/episode/\"], button[onclick*=\"__goEpisode\"]").forEach { elem ->
                 val epUrl = if (elem.tagName() == "a") {
@@ -221,9 +251,9 @@ class MirainimeProvider : MainAPI() {
                     val onclick = elem.attr("onclick")
                     val epMatch = Regex("__goEpisode\\s*\\(\\s*'([^']+)'\\s*,\\s*(\\d+)\\s*\\)").find(onclick)
                     if (epMatch != null) {
-                        val slug = epMatch.groupValues[1]
+                        val epSlug = epMatch.groupValues[1]
                         val epNum = epMatch.groupValues[2]
-                        "$mainUrl/anime/$slug/episode/$epNum"
+                        "$mainUrl/anime/$epSlug/episode/$epNum"
                     } else null
                 }
 
@@ -255,15 +285,78 @@ class MirainimeProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val document = app.get(data).document
+        val epDoc = app.get(data).document
+        val epDocText = epDoc.html()
 
-        // 1. Check embedded iframes and video tags on the episode page
-        document.select("iframe[src], video source[src], video[src]").forEach { element ->
+        val headers = mapOf(
+            "Referer" to "$mainUrl/",
+            "Origin" to mainUrl,
+            "User-Agent" to USER_AGENT
+        )
+
+        val slugEpMatch = Regex("/anime/([^/]+)/episode/(\\d+)").find(data)
+        val slug = slugEpMatch?.groupValues?.get(1) ?: data.substringAfter("/anime/").substringBefore("/episode/")
+        val epNum = slugEpMatch?.groupValues?.get(2)?.toIntOrNull() ?: 1
+
+        // 1. Check window.b2PlayerOptions for streamTokens (exp & sigs)
+        val scriptHtml = epDoc.select("script").firstOrNull { it.html().contains("window.b2PlayerOptions") }?.html()
+        if (scriptHtml != null) {
+            val jsonString = Regex("window\\.b2PlayerOptions\\s*=\\s*(\\{.*?\\});", RegexOption.DOT_MATCHES_ALL)
+                .find(scriptHtml)?.groupValues?.get(1)
+            if (jsonString != null) {
+                try {
+                    val jsonNode = jsonMapper.readTree(jsonString)
+                    val tokensNode = jsonNode.get("streamTokens")
+                    val exp = tokensNode?.get("exp")?.asText()
+                    val sig = tokensNode?.get("sigs")?.get(epNum.toString())?.asText()
+                    val epSlug = jsonNode.get("slug")?.asText() ?: slug
+
+                    if (!sig.isNullOrBlank() && !exp.isNullOrBlank()) {
+                        val cdnUrls = listOf(
+                            "https://stream.mirainime.web.id/stream/$epSlug/$epNum?sig=$sig&exp=$exp",
+                            "https://stream.mirainime.web.id/hls/$epSlug/$epNum/master.m3u8?sig=$sig&exp=$exp",
+                            "https://stream.mirainime.web.id/file/$epSlug/EP-$epNum.mp4?sig=$sig&exp=$exp"
+                        )
+                        cdnUrls.forEach { cdnUrl ->
+                            val linkType = if (cdnUrl.contains(".m3u8") || cdnUrl.contains("/stream/")) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                            callback(
+                                newExtractorLink("Mirainime Stream", "Mirainime HD", cdnUrl, linkType) {
+                                    this.referer = "$mainUrl/"
+                                    this.headers = headers
+                                }
+                            )
+                        }
+                    }
+                } catch (e: Exception) {
+                    // Ignore token parse error
+                }
+            }
+        }
+
+        // 2. Scan episode page HTML using regex for video / m3u8 / mp4 / CDN URLs
+        Regex("https?://[^\"'\\s]+\\.(?:m3u8|mp4)[^\"'\\s]*").findAll(epDocText).forEach { match ->
+            val mediaUrl = fixUrl(match.value)
+            if (mediaUrl.isNotBlank()) {
+                val linkType = if (mediaUrl.contains(".m3u8")) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                callback(
+                    newExtractorLink("Mirainime Direct", "Mirainime Direct", mediaUrl, linkType) {
+                        this.referer = "$mainUrl/"
+                        this.headers = headers
+                    }
+                )
+            }
+        }
+
+        // 3. Check embedded iframes and video/source elements on episode page
+        epDoc.select("iframe[src], video source[src], video[src], source[src]").forEach { element ->
             val src = fixUrl(element.attr("src"))
-            if (src.isNotBlank()) {
+            if (src.isNotBlank() && !src.contains("about:blank")) {
                 if (src.contains(".m3u8") || src.contains(".mp4")) {
                     callback(
-                        newExtractorLink(name, name, src, INFER_TYPE)
+                        newExtractorLink("Mirainime Player", "Mirainime Player", src, INFER_TYPE) {
+                            this.referer = "$mainUrl/"
+                            this.headers = headers
+                        }
                     )
                 } else {
                     loadExtractor(src, subtitleCallback, callback)
@@ -271,20 +364,36 @@ class MirainimeProvider : MainAPI() {
             }
         }
 
-        // 2. Check embed page endpoint
-        val slugEpMatch = Regex("/anime/([^/]+)/episode/(\\d+)").find(data)
-        if (slugEpMatch != null) {
-            val slug = slugEpMatch.groupValues[1]
-            val epNum = slugEpMatch.groupValues[2]
-            val embedUrl = "$mainUrl/embed/$slug/$epNum"
+        // 4. Check embed page endpoint ($mainUrl/embed/$slug/$epNum)
+        val embedUrls = listOf(
+            "$mainUrl/embed/$slug/$epNum",
+            "$mainUrl/embed/$slug-sub-indo/$epNum"
+        )
+        embedUrls.forEach { embedUrl ->
             try {
                 val embedDoc = app.get(embedUrl).document
+                val embedText = embedDoc.html()
+
+                Regex("https?://[^\"'\\s]+\\.(?:m3u8|mp4)[^\"'\\s]*").findAll(embedText).forEach { match ->
+                    val mediaUrl = fixUrl(match.value)
+                    val linkType = if (mediaUrl.contains(".m3u8")) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                    callback(
+                        newExtractorLink("Mirainime Embed", "Mirainime Embed", mediaUrl, linkType) {
+                            this.referer = "$mainUrl/"
+                            this.headers = headers
+                        }
+                    )
+                }
+
                 embedDoc.select("iframe[src], video source[src], source[src]").forEach { element ->
                     val src = fixUrl(element.attr("src"))
                     if (src.isNotBlank()) {
                         if (src.contains(".m3u8") || src.contains(".mp4")) {
                             callback(
-                                newExtractorLink("Mirainime Embed", "Mirainime Embed", src, INFER_TYPE)
+                                newExtractorLink("Mirainime Embed", "Mirainime Embed", src, INFER_TYPE) {
+                                    this.referer = "$mainUrl/"
+                                    this.headers = headers
+                                }
                             )
                         } else {
                             loadExtractor(src, subtitleCallback, callback)
@@ -296,7 +405,7 @@ class MirainimeProvider : MainAPI() {
             }
         }
 
-        // 3. Check download page
+        // 5. Check download page ($data/download)
         val downloadUrl = if (data.endsWith("/download")) data else "$data/download"
         try {
             val downloadDoc = app.get(downloadUrl).document
@@ -312,10 +421,13 @@ class MirainimeProvider : MainAPI() {
                         else -> Qualities.Unknown.value
                     }
 
-                    if (href.contains(".m3u8") || href.contains(".mp4")) {
+                    if (href.contains(".m3u8") || href.contains(".mp4") || href.contains("stream")) {
+                        val linkType = if (href.contains(".m3u8")) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
                         callback(
-                            newExtractorLink("Mirainime", "Mirainime $text", href, INFER_TYPE) {
+                            newExtractorLink("Mirainime Download", "Mirainime $text", href, linkType) {
                                 this.quality = quality
+                                this.referer = "$mainUrl/"
+                                this.headers = headers
                             }
                         )
                     } else if (href.startsWith("http")) {

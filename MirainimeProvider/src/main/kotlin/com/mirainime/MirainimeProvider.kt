@@ -31,6 +31,12 @@ class MirainimeProvider : MainAPI() {
 
     private val jsonMapper = jacksonObjectMapper()
 
+    private val desktopHeaders = mapOf(
+        "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Referer" to "$mainUrl/",
+        "Origin" to mainUrl
+    )
+
     private fun String.encodeUri(): String = URLEncoder.encode(this, "UTF-8")
 
     private fun getProperAnimeLink(uri: String): String {
@@ -44,7 +50,7 @@ class MirainimeProvider : MainAPI() {
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val url = request.data + page
-        val document = app.get(url).document
+        val document = app.get(url, headers = desktopHeaders).document
         val searchResults = mutableListOf<SearchResponse>()
 
         // 1. Parse .ctx-card elements
@@ -113,7 +119,7 @@ class MirainimeProvider : MainAPI() {
     override suspend fun quickSearch(query: String): List<SearchResponse> {
         val url = "$mainUrl/search/live?q=${query.encodeUri()}"
         return try {
-            val responseText = app.get(url).text
+            val responseText = app.get(url, headers = desktopHeaders).text
             val items: List<LiveSearchResult> = jsonMapper.readValue(responseText)
             items.mapNotNull { item ->
                 val title = item.title ?: return@mapNotNull null
@@ -134,7 +140,7 @@ class MirainimeProvider : MainAPI() {
 
     override suspend fun search(query: String): List<SearchResponse> {
         val url = "$mainUrl/anime-list?q=${query.encodeUri()}"
-        val document = app.get(url).document
+        val document = app.get(url, headers = desktopHeaders).document
         val searchResults = mutableListOf<SearchResponse>()
 
         document.select(".ctx-card").forEach { card ->
@@ -174,7 +180,8 @@ class MirainimeProvider : MainAPI() {
 
     override suspend fun load(url: String): LoadResponse {
         val animeUrl = getProperAnimeLink(url)
-        val document = app.get(animeUrl).document
+        val document = app.get(animeUrl, headers = desktopHeaders).document
+        val docHtml = document.html()
         val docText = document.text()
 
         val title = document.selectFirst("h2, h1, meta[property=\"og:title\"]")?.run {
@@ -233,7 +240,7 @@ class MirainimeProvider : MainAPI() {
             val firstEpUrl = document.selectFirst("a[href*=\"/episode/\"]")?.attr("href")?.let { fixUrl(it) }
                 ?: "$mainUrl/anime/$slug/episode/1"
             try {
-                val epDoc = app.get(firstEpUrl).document
+                val epDoc = app.get(firstEpUrl, headers = desktopHeaders).document
                 epDoc.select("script").firstOrNull { it.html().contains("window.b2PlayerOptions") }?.html()?.let {
                     parsePlayerOptionsScript(it)
                 }
@@ -242,18 +249,18 @@ class MirainimeProvider : MainAPI() {
             }
         }
 
-        // 3. Extract total episodes to iterate over episode pages if needed
-        val totalEpMatch = Regex("(?i)(?:numberOfEpisodes|Total\\s*Episodes?)[^\\d]*(\\d+)").find(document.html())
+        // 3. Extract total episodes from metadata to fetch all pages (52 episodes/page) if needed
+        val totalEpMatch = Regex("(?i)(?:numberOfEpisodes|Total\\s*Episodes?)[^\\d]*(\\d+)").find(docHtml)
         val totalEpCount = totalEpMatch?.groupValues?.get(1)?.toIntOrNull() ?: 52
         val totalPages = maxOf(1, Math.ceil(totalEpCount / 52.0).toInt())
 
         // If b2PlayerOptions didn't return all episodes, fetch across all anime detail pages (?page=1..N)
         if (episodesList.size < totalEpCount) {
-            val pagesToFetch = (1..minOf(totalPages, 30)).toList()
-            pagesToFetch.forEach { pageNum ->
+            val pagesToFetch = (1..minOf(totalPages, 50)).toList()
+            pagesToFetch.amap { pageNum ->
                 val pageUrl = if (pageNum == 1) animeUrl else "$animeUrl?page=$pageNum"
                 try {
-                    val pageDoc = if (pageNum == 1) document else app.get(pageUrl).document
+                    val pageDoc = if (pageNum == 1) document else app.get(pageUrl, headers = desktopHeaders).document
                     pageDoc.select("a[href*=\"/episode/\"], button[onclick*=\"__goEpisode\"]").forEach { elem ->
                         val epUrl = if (elem.tagName() == "a") {
                             fixUrl(elem.attr("href"))
@@ -269,13 +276,15 @@ class MirainimeProvider : MainAPI() {
 
                         if (epUrl != null && epUrl.contains("/episode/")) {
                             val epNum = Regex("/episode/(\\d+)").find(epUrl)?.groupValues?.get(1)?.toIntOrNull()
-                            val epTitle = elem.text().ifBlank { "Episode ${epNum ?: ""}" }
-                            episodesList.add(
-                                newEpisode(epUrl) {
-                                    this.name = epTitle
-                                    this.episode = epNum
-                                }
-                            )
+                            val epTitle = elem.select(".sidebar-ep-title, h3, .title").text().ifBlank { elem.text() }.ifBlank { "Episode ${epNum ?: ""}" }
+                            synchronized(episodesList) {
+                                episodesList.add(
+                                    newEpisode(epUrl) {
+                                        this.name = epTitle
+                                        this.episode = epNum
+                                    }
+                                )
+                            }
                         }
                     }
                 } catch (e: Exception) {
@@ -299,14 +308,8 @@ class MirainimeProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val headers = mapOf(
-            "Referer" to "$mainUrl/",
-            "Origin" to mainUrl,
-            "User-Agent" to USER_AGENT
-        )
-
         val slugEpMatch = Regex("/anime/([^/]+)/episode/(\\d+)").find(data)
-        val slug = slugEpMatch?.groupValues?.get(1) ?: data.substringAfter("/anime/").substringBefore("/episode/")
+        val slug = slugEpMatch?.groupValues?.get(1) ?: data.substringAfter("/anime/").substringBefore("/episode/").trim('/')
         val epNum = slugEpMatch?.groupValues?.get(2)?.toIntOrNull() ?: 1
 
         var foundLinks = false
@@ -320,9 +323,9 @@ class MirainimeProvider : MainAPI() {
 
         for (dlUrl in downloadUrls) {
             try {
-                val dlDoc = app.get(dlUrl).document
+                val dlDoc = app.get(dlUrl, headers = desktopHeaders).document
 
-                val qualityBlocks = dlDoc.select("div, tr, li, .download-item, .quality-block").filter { elem ->
+                val qualityElements = dlDoc.select("div, tr, li, .download-item, .quality-block, p").filter { elem ->
                     elem.select("a[href]").isNotEmpty() &&
                             (elem.text().contains("1080", true) ||
                              elem.text().contains("720", true) ||
@@ -330,8 +333,8 @@ class MirainimeProvider : MainAPI() {
                              elem.text().contains("360", true))
                 }
 
-                if (qualityBlocks.isNotEmpty()) {
-                    qualityBlocks.forEach { block ->
+                if (qualityElements.isNotEmpty()) {
+                    qualityElements.forEach { block ->
                         val blockText = block.text()
                         val (qualityVal, qualityLabel) = when {
                             blockText.contains("1080") -> Qualities.P1080.value to "1080p"
@@ -356,7 +359,7 @@ class MirainimeProvider : MainAPI() {
                                         ) {
                                             this.quality = qualityVal
                                             this.referer = "$mainUrl/"
-                                            this.headers = headers
+                                            this.headers = desktopHeaders
                                         }
                                     )
                                     foundLinks = true
@@ -393,7 +396,7 @@ class MirainimeProvider : MainAPI() {
                                     ) {
                                         this.quality = qualityVal
                                         this.referer = "$mainUrl/"
-                                        this.headers = headers
+                                        this.headers = desktopHeaders
                                     }
                                 )
                                 foundLinks = true
@@ -417,7 +420,7 @@ class MirainimeProvider : MainAPI() {
         )
         for (embedUrl in embedUrls) {
             try {
-                val embedDoc = app.get(embedUrl).document
+                val embedDoc = app.get(embedUrl, headers = desktopHeaders).document
                 val embedHtml = embedDoc.html()
 
                 Regex("https?://[^\"'\\s]+\\.(?:m3u8|mp4)[^\"'\\s]*").findAll(embedHtml).forEach { match ->
@@ -434,7 +437,7 @@ class MirainimeProvider : MainAPI() {
                         newExtractorLink("Mirainime Embed", "Mirainime $qualityLabel", mediaUrl, linkType) {
                             this.quality = qualityVal
                             this.referer = "$mainUrl/"
-                            this.headers = headers
+                            this.headers = desktopHeaders
                         }
                     )
                     foundLinks = true
@@ -447,7 +450,7 @@ class MirainimeProvider : MainAPI() {
                             callback(
                                 newExtractorLink("Mirainime Embed", "Mirainime Embed", src, INFER_TYPE) {
                                     this.referer = "$mainUrl/"
-                                    this.headers = headers
+                                    this.headers = desktopHeaders
                                 }
                             )
                             foundLinks = true
@@ -463,59 +466,21 @@ class MirainimeProvider : MainAPI() {
             }
         }
 
-        // 3. Fetch Episode Page HTML and check b2PlayerOptions streamTokens / iframe / sources
-        try {
-            val epDoc = app.get(data).document
-            val epHtml = epDoc.html()
-
-            val scriptHtml = epDoc.select("script").firstOrNull { it.html().contains("window.b2PlayerOptions") }?.html()
-            if (scriptHtml != null) {
-                val jsonString = Regex("window\\.b2PlayerOptions\\s*=\\s*(\\{.*?\\});", RegexOption.DOT_MATCHES_ALL)
-                    .find(scriptHtml)?.groupValues?.get(1)
-                if (jsonString != null) {
-                    try {
-                        val jsonNode = jsonMapper.readTree(jsonString)
-                        val tokensNode = jsonNode.get("streamTokens")
-                        val exp = tokensNode?.get("exp")?.asText()
-                        val sig = tokensNode?.get("sigs")?.get(epNum.toString())?.asText()
-                        val epSlug = jsonNode.get("slug")?.asText() ?: slug
-
-                        if (!sig.isNullOrBlank() && !exp.isNullOrBlank()) {
-                            val qualities = listOf(
-                                Triple("720p", Qualities.P720.value, "https://stream.mirainime.web.id/stream/$epSlug/$epNum?sig=$sig&exp=$exp"),
-                                Triple("480p", Qualities.P480.value, "https://stream.mirainime.web.id/stream/$epSlug/$epNum/480p?sig=$sig&exp=$exp"),
-                                Triple("360p", Qualities.P360.value, "https://stream.mirainime.web.id/stream/$epSlug/$epNum/360p?sig=$sig&exp=$exp")
-                            )
-                            qualities.forEach { (qLabel, qVal, qUrl) ->
-                                callback(
-                                    newExtractorLink("Mirainime", "Mirainime $qLabel", qUrl, ExtractorLinkType.M3U8) {
-                                        this.quality = qVal
-                                        this.referer = "$mainUrl/"
-                                        this.headers = headers
-                                    }
-                                )
-                            }
-                            foundLinks = true
-                        }
-                    } catch (e: Exception) {
-                        // Ignore JSON error
-                    }
+        // 3. Fallback direct storage & stream CDN links with resolution labels
+        val fallbackQualities = listOf(
+            Triple("720p", Qualities.P720.value, "https://b2.mirainime.com/file/animeindo/$slug/EP-$epNum.mp4"),
+            Triple("480p", Qualities.P480.value, "https://b2.mirainime.com/file/animeindo/$slug/480p/EP-$epNum.mp4"),
+            Triple("360p", Qualities.P360.value, "https://b2.mirainime.com/file/animeindo/$slug/360p/EP-$epNum.mp4")
+        )
+        fallbackQualities.forEach { (qLabel, qVal, qUrl) ->
+            callback(
+                newExtractorLink("Mirainime Direct", "Mirainime $qLabel", qUrl, ExtractorLinkType.VIDEO) {
+                    this.quality = qVal
+                    this.referer = "$mainUrl/"
+                    this.headers = desktopHeaders
                 }
-            }
-
-            Regex("https?://[^\"'\\s]+\\.(?:m3u8|mp4)[^\"'\\s]*").findAll(epHtml).forEach { match ->
-                val mediaUrl = fixUrl(match.value)
-                val linkType = if (mediaUrl.contains(".m3u8")) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
-                callback(
-                    newExtractorLink("Mirainime Direct", "Mirainime Direct", mediaUrl, linkType) {
-                        this.referer = "$mainUrl/"
-                        this.headers = headers
-                    }
-                )
-                foundLinks = true
-            }
-        } catch (e: Exception) {
-            // Ignore episode page error
+            )
+            foundLinks = true
         }
 
         return foundLinks

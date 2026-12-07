@@ -315,7 +315,7 @@ class MirainimeProvider : MainAPI() {
         var foundLinks = false
         val addedUrls = mutableSetOf<String>()
 
-        suspend fun addLink(label: String, qualityVal: Int, url: String) {
+        suspend fun addDirectLink(label: String, qualityVal: Int, url: String) {
             val cleanUrl = fixUrl(url)
             if (cleanUrl.isNotBlank() && !cleanUrl.contains("javascript:") && addedUrls.add(cleanUrl)) {
                 val linkType = if (cleanUrl.contains(".m3u8")) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
@@ -335,56 +335,23 @@ class MirainimeProvider : MainAPI() {
             }
         }
 
-        suspend fun parseMediaFromText(htmlText: String) {
-            // 1. Regex for Plyr / JS source objects: { src: "...", size: 720 }
-            val srcSizeRegex = Regex("[\"']?src[\"']?\\s*:\\s*[\"'](https?://[^\"']+)[\"'](?:\\s*,\\s*[\"']?type[\"']?\\s*:\\s*[\"'][^\"']+[\"'])?(?:\\s*,\\s*[\"']?size[\"']?\\s*:\\s*(\\d+))?")
-            srcSizeRegex.findAll(htmlText).forEach { match ->
-                val mediaUrl = match.groupValues[1]
-                val sizeStr = match.groupValues.getOrNull(2)
-                val (qVal, qLabel) = when (sizeStr) {
-                    "1080" -> Qualities.P1080.value to "1080p"
-                    "720" -> Qualities.P720.value to "720p"
-                    "480" -> Qualities.P480.value to "480p"
-                    "360" -> Qualities.P360.value to "360p"
-                    else -> when {
-                        mediaUrl.contains("1080") -> Qualities.P1080.value to "1080p"
-                        mediaUrl.contains("720") -> Qualities.P720.value to "720p"
-                        mediaUrl.contains("480") -> Qualities.P480.value to "480p"
-                        mediaUrl.contains("360") -> Qualities.P360.value to "360p"
-                        else -> Qualities.P720.value to "720p"
-                    }
-                }
-                addLink(qLabel, qVal, mediaUrl)
-            }
+        suspend fun processExtractorOrLink(url: String, qualityVal: Int, qualityLabel: String) {
+            val cleanUrl = fixUrl(url)
+            if (cleanUrl.isBlank() || cleanUrl.contains("javascript:") || !cleanUrl.startsWith("http")) return
+            if (addedUrls.contains(cleanUrl)) return
 
-            // 2. Regex for direct m3u8 / mp4 / mkv URLs
-            Regex("https?://[^\"'\\s]+\\.(?:m3u8|mp4|mkv)[^\"'\\s]*").findAll(htmlText).forEach { match ->
-                val mediaUrl = match.value
-                val (qVal, qLabel) = when {
-                    mediaUrl.contains("1080") -> Qualities.P1080.value to "1080p"
-                    mediaUrl.contains("720") -> Qualities.P720.value to "720p"
-                    mediaUrl.contains("480") -> Qualities.P480.value to "480p"
-                    mediaUrl.contains("360") -> Qualities.P360.value to "360p"
-                    else -> Qualities.P720.value to "720p"
+            if (cleanUrl.contains(".m3u8") || cleanUrl.contains(".mp4") || cleanUrl.contains(".mkv")) {
+                addDirectLink(qualityLabel, qualityVal, cleanUrl)
+            } else {
+                val loaded = loadExtractor(cleanUrl, "$mainUrl/", subtitleCallback, callback)
+                if (loaded) {
+                    addedUrls.add(cleanUrl)
+                    foundLinks = true
                 }
-                addLink(qLabel, qVal, mediaUrl)
-            }
-
-            // 3. Regex for b2 / dl / stream mirainime domains
-            Regex("https?://(?:b2|dl|stream)\\.mirainime\\.(?:com|web\\.id)/[^\"'\\s]+").findAll(htmlText).forEach { match ->
-                val mediaUrl = match.value
-                val (qVal, qLabel) = when {
-                    mediaUrl.contains("1080") -> Qualities.P1080.value to "1080p"
-                    mediaUrl.contains("720") -> Qualities.P720.value to "720p"
-                    mediaUrl.contains("480") -> Qualities.P480.value to "480p"
-                    mediaUrl.contains("360") -> Qualities.P360.value to "360p"
-                    else -> Qualities.P720.value to "720p"
-                }
-                addLink(qLabel, qVal, mediaUrl)
             }
         }
 
-        // A. Fetch Embed Pages: https://mirainime.com/embed/$slug/$epNum
+        // 1. Check Embed Page: https://mirainime.com/embed/$slug/$epNum
         val embedUrls = listOf(
             "$mainUrl/embed/$slug/$epNum",
             "$mainUrl/embed/$slug-sub-indo/$epNum"
@@ -392,41 +359,58 @@ class MirainimeProvider : MainAPI() {
 
         for (embedUrl in embedUrls) {
             try {
-                val embedDoc = app.get(embedUrl, headers = desktopHeaders).document
+                val embedResponse = app.get(embedUrl, headers = desktopHeaders)
+                val embedDoc = embedResponse.document
                 val embedHtml = embedDoc.html()
 
-                parseMediaFromText(embedHtml)
-
-                for (elem in embedDoc.select("video source[src], source[src], video[src], iframe[src]")) {
-                    val src = fixUrl(elem.attr("src"))
-                    val size = elem.attr("size").ifEmpty { elem.attr("data-size") }
-                    val (qVal, qLabel) = when (size) {
+                // Check for Plyr / JS source config in embed HTML: { src: "...", size: 720 }
+                val srcSizeRegex = Regex("[\"']?src[\"']?\\s*:\\s*[\"'](https?://[^\"']+)[\"'](?:\\s*,\\s*[\"']?type[\"']?\\s*:\\s*[\"'][^\"']+[\"'])?(?:\\s*,\\s*[\"']?size[\"']?\\s*:\\s*(\\d+))?")
+                srcSizeRegex.findAll(embedHtml).forEach { match ->
+                    val mediaUrl = match.groupValues[1]
+                    val sizeStr = match.groupValues.getOrNull(2)
+                    val (qVal, qLabel) = when (sizeStr) {
                         "1080" -> Qualities.P1080.value to "1080p"
                         "720" -> Qualities.P720.value to "720p"
                         "480" -> Qualities.P480.value to "480p"
                         "360" -> Qualities.P360.value to "360p"
                         else -> when {
-                            src.contains("1080") -> Qualities.P1080.value to "1080p"
-                            src.contains("720") -> Qualities.P720.value to "720p"
-                            src.contains("480") -> Qualities.P480.value to "480p"
-                            src.contains("360") -> Qualities.P360.value to "360p"
+                            mediaUrl.contains("1080") -> Qualities.P1080.value to "1080p"
+                            mediaUrl.contains("720") -> Qualities.P720.value to "720p"
+                            mediaUrl.contains("480") -> Qualities.P480.value to "480p"
+                            mediaUrl.contains("360") -> Qualities.P360.value to "360p"
                             else -> Qualities.P720.value to "720p"
                         }
                     }
+                    processExtractorOrLink(mediaUrl, qVal, qLabel)
+                }
 
-                    if (src.contains(".m3u8") || src.contains(".mp4") || src.contains("stream") || src.contains("b2.") || src.contains("dl.")) {
-                        addLink(qLabel, qVal, src)
-                    } else if (src.startsWith("http") && !src.contains("about:blank") && !src.contains("mirainime.com/embed")) {
-                        loadExtractor(src, "$mainUrl/", subtitleCallback, callback)
-                        foundLinks = true
+                // Check HTML video / source / iframe elements
+                for (elem in embedDoc.select("video source[src], source[src], video[src], iframe[src]")) {
+                    val src = fixUrl(elem.attr("src"))
+                    if (src.isNotBlank() && !src.contains("about:blank") && !src.contains("mirainime.com/embed")) {
+                        val size = elem.attr("size").ifEmpty { elem.attr("data-size") }
+                        val (qVal, qLabel) = when (size) {
+                            "1080" -> Qualities.P1080.value to "1080p"
+                            "720" -> Qualities.P720.value to "720p"
+                            "480" -> Qualities.P480.value to "480p"
+                            "360" -> Qualities.P360.value to "360p"
+                            else -> when {
+                                src.contains("1080") -> Qualities.P1080.value to "1080p"
+                                src.contains("720") -> Qualities.P720.value to "720p"
+                                src.contains("480") -> Qualities.P480.value to "480p"
+                                src.contains("360") -> Qualities.P360.value to "360p"
+                                else -> Qualities.P720.value to "720p"
+                            }
+                        }
+                        processExtractorOrLink(src, qVal, qLabel)
                     }
                 }
             } catch (e: Exception) {
-                // Ignore embed fetch errors
+                // Ignore embed fetch error
             }
         }
 
-        // B. Fetch Download Page: https://mirainime.com/anime/$slug/episode/$epNum/download
+        // 2. Check Download Page: https://mirainime.com/anime/$slug/episode/$epNum/download
         val downloadUrls = listOf(
             if (data.endsWith("/download")) data else "$data/download",
             "$mainUrl/anime/$slug/episode/$epNum/download",
@@ -436,7 +420,6 @@ class MirainimeProvider : MainAPI() {
         for (dlUrl in downloadUrls) {
             try {
                 val dlDoc = app.get(dlUrl, headers = desktopHeaders).document
-                parseMediaFromText(dlDoc.html())
 
                 for (link in dlDoc.select("a[href]")) {
                     val href = fixUrl(link.attr("href"))
@@ -444,7 +427,7 @@ class MirainimeProvider : MainAPI() {
                     val parentText = link.parent()?.text() ?: ""
                     val combinedText = "$text $parentText"
 
-                    if (href.startsWith("http") && !href.contains("javascript:") && href != dlUrl) {
+                    if (href.startsWith("http") && !href.contains("javascript:") && href != dlUrl && !href.contains("mirainime.com/anime")) {
                         val (qVal, qLabel) = when {
                             combinedText.contains("1080") -> Qualities.P1080.value to "1080p"
                             combinedText.contains("720") -> Qualities.P720.value to "720p"
@@ -452,13 +435,7 @@ class MirainimeProvider : MainAPI() {
                             combinedText.contains("360") -> Qualities.P360.value to "360p"
                             else -> Qualities.Unknown.value to "HD"
                         }
-
-                        if (href.contains(".m3u8") || href.contains(".mp4") || href.contains("stream") || href.contains("dl.") || href.contains("b2.")) {
-                            addLink(qLabel, qVal, href)
-                        } else {
-                            loadExtractor(href, "$mainUrl/", subtitleCallback, callback)
-                            foundLinks = true
-                        }
+                        processExtractorOrLink(href, qVal, qLabel)
                     }
                 }
             } catch (e: Exception) {
@@ -466,23 +443,17 @@ class MirainimeProvider : MainAPI() {
             }
         }
 
-        // C. Fetch Episode Detail Page HTML
+        // 3. Check Episode Detail Page
         try {
             val epDoc = app.get(data, headers = desktopHeaders).document
-            parseMediaFromText(epDoc.html())
+            for (elem in epDoc.select("iframe[src], video source[src], source[src]")) {
+                val src = fixUrl(elem.attr("src"))
+                if (src.isNotBlank() && !src.contains("about:blank") && !src.contains("mirainime.com/embed")) {
+                    processExtractorOrLink(src, Qualities.P720.value, "720p")
+                }
+            }
         } catch (e: Exception) {
             // Ignore episode doc error
-        }
-
-        // D. Fallback Direct Server URLs
-        val fallbackQualities = listOf(
-            Triple("720p", Qualities.P720.value, "https://b2.mirainime.com/file/animeindo/$slug/EP-$epNum.mp4"),
-            Triple("480p", Qualities.P480.value, "https://b2.mirainime.com/file/animeindo/$slug/480p/EP-$epNum.mp4"),
-            Triple("360p", Qualities.P360.value, "https://b2.mirainime.com/file/animeindo/$slug/360p/EP-$epNum.mp4"),
-            Triple("720p", Qualities.P720.value, "https://dl.mirainime.web.id/file/animeindo/$slug/EP-$epNum.mp4")
-        )
-        for ((qLabel, qVal, qUrl) in fallbackQualities) {
-            addLink(qLabel, qVal, qUrl)
         }
 
         return foundLinks

@@ -11,7 +11,9 @@ import com.lagradost.cloudstream3.LoadResponse.Companion.addTrailer
 import com.lagradost.cloudstream3.extractors.helper.AesHelper
 import com.lagradost.cloudstream3.utils.AppUtils.tryParseJson
 import com.lagradost.cloudstream3.utils.ExtractorLink
-import com.lagradost.cloudstream3.utils.M3u8Helper
+import com.lagradost.cloudstream3.utils.ExtractorLinkType
+import com.lagradost.cloudstream3.utils.Qualities
+import com.lagradost.cloudstream3.utils.newExtractorLink
 import com.lagradost.cloudstream3.utils.getQualityFromName
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
@@ -202,40 +204,14 @@ class KuronimeProvider : MainAPI() {
     ): Boolean {
         val slug = data.trimEnd('/').substringAfterLast('/')
         val url = fetchStream(slug, data)?.url ?: return false
-
-        val headers = mapOf(
-            "Referer" to "$mainUrl/",
-            "Origin" to mainUrl,
-            "User-Agent" to USER_AGENT
-        )
-
-        // 1. Primary Master M3U8 Playlist (Auto) - preserves HLS master audio tracks (#EXT-X-MEDIA:TYPE=AUDIO)
+        // The master playlist keeps audio in its own rendition (EXT-X-MEDIA TYPE=AUDIO); splitting it
+        // per variant would leave video-only playlists, so hand the master to the player as is.
         callback(
-            newExtractorLink(
-                name,
-                "$name Auto",
-                url,
-                ExtractorLinkType.M3U8
-            ) {
+            newExtractorLink(name, "$name VIP", url, ExtractorLinkType.M3U8) {
                 this.referer = "$mainUrl/"
-                this.headers = headers
+                this.quality = Qualities.Unknown.value
             }
         )
-
-        // 2. Extracted M3U8 quality variants with full headers and M3U8 link type
-        M3u8Helper.generateM3u8(name, url, "$mainUrl/", headers = headers).forEach { link ->
-            callback(
-                ExtractorLink(
-                    source = link.source,
-                    name = link.name,
-                    url = link.url,
-                    referer = link.referer,
-                    quality = link.quality,
-                    type = ExtractorLinkType.M3U8,
-                    headers = headers
-                )
-            )
-        }
         return true
     }
 

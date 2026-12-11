@@ -88,33 +88,64 @@ class MirainimeProvider : MainAPI() {
     }
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        val url = request.data + page
-        val document = app.get(url, headers = desktopHeaders).document
-        val searchResults = mutableListOf<SearchResponse>()
+    val url = request.data + page
+    val res = app.get(
+        url,
+        headers = desktopHeaders + mapOf(
+            "X-Requested-With" to "XMLHttpRequest",
+            "Accept" to "application/json, text/html, */*"
+        )
+    )
+    val body = res.text.trim()
 
-        document.select(".ctx-card").forEach { card ->
-            card.toSearchResult()?.let { searchResults.add(it) }
-        }
+    // Jika JSON {html: "...", next_page: ...} → ambil potongan HTML-nya
+    var hasNext = true
+    val html = if (body.startsWith("{") || body.startsWith("[")) {
+        try {
+            val node = jsonMapper.readTree(body)
+            val nextNode = node.get("next_page") ?: node.get("has_more") ?: node.get("hasMore")
+            if (nextNode != null) hasNext = !(nextNode.isNull || nextNode.asText() == "false" || nextNode.asText() == "0")
+            node.get("html")?.asText()
+                ?: node.get("data")?.get("html")?.asText()
+                ?: ""
+        } catch (e: Exception) { "" }
+    } else body
 
-        if (searchResults.isEmpty()) {
-            document.select("a[href*=\"/anime/\"]").forEach { link ->
-                val href = link.attr("href")
-                if (href.contains("/anime/") && !href.contains("/episode/")) {
-                    val title = link.text().ifBlank { link.select("img").attr("alt") }
-                    val poster = link.select("img").attr("src").ifBlank { link.select("img").attr("data-src") }
-                    if (title.isNotBlank()) {
-                        searchResults.add(
-                            newAnimeSearchResponse(title, fixUrl(href), TvType.Anime) {
-                                this.posterUrl = fixUrlNull(poster)
-                            }
-                        )
-                    }
-                }
-            }
-        }
+    val document = org.jsoup.Jsoup.parse(html, mainUrl)
+    val searchResults = mutableListOf<SearchResponse>()
 
-        return newHomePageResponse(request.name, searchResults.distinctBy { it.url })
+    document.select(".ctx-card").forEach { card ->
+        card.toSearchResult()?.let { searchResults.add(it) }
     }
+
+    // Fallback: semua link /anime/ (termasuk link episode → diubah ke halaman anime)
+    if (searchResults.isEmpty()) {
+        document.select("a[href*=\"/anime/\"]").forEach { link ->
+            val href = link.attr("href")
+            if (href.endsWith("/download")) return@forEach
+            val img = link.selectFirst("img") ?: link.parent()?.selectFirst("img")
+            val title = img?.attr("alt")?.ifBlank { null }
+                ?: link.selectFirst("h3, h2, p")?.text()?.ifBlank { null }
+                ?: link.text().ifBlank { null }
+                ?: return@forEach
+            val poster = img?.attr("src")?.takeIf { it.isNotBlank() && !it.startsWith("data:") }
+                ?: img?.attr("data-src")
+            val epNum = Regex("/episode/(\\d+)").find(href)?.groupValues?.get(1)?.toIntOrNull()
+
+            searchResults.add(
+                newAnimeSearchResponse(title.trim(), getProperAnimeLink(href), TvType.Anime) {
+                    this.posterUrl = fixUrlNull(poster)
+                    if (epNum != null) addSub(epNum)
+                }
+            )
+        }
+    }
+
+    return newHomePageResponse(
+        HomePageList(request.name, searchResults.distinctBy { it.url }),
+        hasNext = hasNext && searchResults.isNotEmpty()
+    )
+}
 
     private fun Element.toSearchResult(): AnimeSearchResponse? {
         val linkElem = this.selectFirst("a[href*=\"/anime/\"]") ?: return null

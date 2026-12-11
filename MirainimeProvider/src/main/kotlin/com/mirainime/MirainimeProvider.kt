@@ -26,9 +26,9 @@ class MirainimeProvider : MainAPI() {
     )
 
     override val mainPage = mainPageOf(
-        "$mainUrl/ongoing?page=" to "Anime Ongoing",
-        "$mainUrl/anime-list?page=" to "Daftar Anime",
-        "$mainUrl?page=" to "Episode Terbaru"
+        "$mainUrl/ongoing/episodes?page=" to "Anime Ongoing",
+        "$mainUrl/search/load-more?genre=&status=&type=&season=&year=&sort=title&page=" to "Daftar Anime",
+        "$mainUrl/search/load-more?genre=&status=complete&type=&season=&year=&sort=popularity&page=" to "Anime Complete"
     )
 
     private val jsonMapper = jacksonObjectMapper()

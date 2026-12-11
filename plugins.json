@@ -1,0 +1,872 @@
+[
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/AlqanimeProvider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "AlqanimeProvider",
+        "internalName": "AlqanimeProvider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for AlqanimeProvider",
+        "fileSize": 68409,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-fad8b036338187b7d660606a982f079cc129d693392a69c7c62c51b8b9514a2a"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/AnichinProvider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "AnichinProvider",
+        "internalName": "AnichinProvider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for AnichinProvider",
+        "fileSize": 30737,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-ec4f44cf79cc3d5cba083833cdbb1dd3a89e48c8a8b2b080a2e4a81e08971997"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/Animasu.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "Animasu",
+        "internalName": "Animasu",
+        "authors": [
+            "ansrizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for Animasu",
+        "fileSize": 13743,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-68cb7ceef5ecfd098df997c325ea1f7a73e7e79b0deed6d8f37a5a6ec1559133"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/AnimeIndo.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "AnimeIndo",
+        "internalName": "AnimeIndo",
+        "authors": [
+            "ansrizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for AnimeIndo",
+        "fileSize": 21562,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-6078bfaad6ca01b0d70cfc162c9d49030283633c11afbaba7b97a69aa8d92d89"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/AnimeSailProvider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "AnimeSailProvider",
+        "internalName": "AnimeSailProvider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for AnimeSailProvider",
+        "fileSize": 27089,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-15ded5776c6302677878e5f1f8051d5e9e73845ee7deb88a1870c8b2ea4224af"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/AnimexinProvider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "AnimexinProvider",
+        "internalName": "AnimexinProvider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for AnimexinProvider",
+        "fileSize": 14268,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-5c6c1c880c6ed20edf1c0d38468dc670a94b89a0f41185629a96e78ff0f34ebf"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/AnoboyProvider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "AnoboyProvider",
+        "internalName": "AnoboyProvider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for AnoboyProvider",
+        "fileSize": 51388,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-6d5eb4131d921e1c7d6ca241e72d726d97f716cd7b363cf8151da3a30997f948"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/BStationProvider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "BStationProvider",
+        "internalName": "BStationProvider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for BStation",
+        "fileSize": 58668,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-b8e46f6a17031c6450aa7a36edbffe73a02d53cc4889922c4acd772b9975b778"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/Cinemax21Provider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "Cinemax21Provider",
+        "internalName": "Cinemax21Provider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for Cinemax21Provider",
+        "fileSize": 202728,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-74e267dcc6e4819e152f17bed000c4299cd65d57276729f802bbd5176c3c444a"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/DonghubProvider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "DonghubProvider",
+        "internalName": "DonghubProvider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for DonghubProvider",
+        "fileSize": 20422,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-0bc92d5f55b7c114fcdcd5a3f8ce5971b84a6263047078bfeee813c72ef48837"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/DrakorProvider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "DrakorProvider",
+        "internalName": "DrakorProvider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for DrakorProvider",
+        "fileSize": 200140,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-bf8bdcee99b2e118143179123076c8a43573cb166221947d182217dd5e77403b"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/DubbindoProvider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "DubbindoProvider",
+        "internalName": "DubbindoProvider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for DubbindoProvider",
+        "fileSize": 26472,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-cc7162e1ad20c201023f8352b2787f40bcda0c91c6c598d69d3fa86ee5d0adf7"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/DutamovieProvider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "DutamovieProvider",
+        "internalName": "DutamovieProvider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for DutamovieProvider",
+        "fileSize": 28078,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-49244dd73b2cfbdd29bf6053875d066048b8da68903adefd8973b609fa73d393"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/FilmApikProvider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "FilmApikProvider",
+        "internalName": "FilmApikProvider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for FilmApik",
+        "fileSize": 54029,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-0e4f97da80a18393f3b8c2ad6d43228891098411a7e9276e3169f323d08bb23e"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/Filmkita.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "Filmkita",
+        "internalName": "Filmkita",
+        "authors": [
+            "ansrizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for Filmkita",
+        "fileSize": 25284,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-9a52126c7f75990a21dda909a30ccaa63338d9b1e83fcf4b84caadf72e65723f"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/Filmlokal.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "Filmlokal",
+        "internalName": "Filmlokal",
+        "authors": [
+            "ansrizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for Filmlokal",
+        "fileSize": 21538,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-0044af26010f0a49a3b4d5df76cec25af458dcb6c5a0f5915f2214459d0c04ae"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/GojonimeProvider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "GojonimeProvider",
+        "internalName": "GojonimeProvider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for GojonimeProvider",
+        "fileSize": 37241,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-e5552955a04784cf1f966d14556b0b430d51b4c8d6bfd4a7a677723828c6c710"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/Hanime.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "Hanime",
+        "internalName": "Hanime",
+        "authors": [
+            "ansrizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for Hanime",
+        "fileSize": 22906,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-566e10e13ca6a51d96fd5c2fffdbaef90a4487cae9386d13477c59123612e2d8"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/HidoriStreamProvider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "HidoriStreamProvider",
+        "internalName": "HidoriStreamProvider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for HidoriStreamProvider",
+        "fileSize": 45440,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-d52d4c385dc4625202b7e4a4c47493da496a978c78614774fc69e097bb6d01c5"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/IdlixProvider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "IdlixProvider",
+        "internalName": "IdlixProvider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for IdlixProvider",
+        "fileSize": 44813,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-cebba4a15af3294d647e42364b12148eaefca6fbab54882f2082c5e4033a33ea"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/Indomax.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "Indomax",
+        "internalName": "Indomax",
+        "authors": [
+            "ansrizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for Indomax",
+        "fileSize": 22377,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-9459c5c4c7eb7edbcebe2ca7f1c872b9b4f205fe92dfdb000bacd6fdb5da4c87"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/IndoMax21Provider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "IndoMax21Provider",
+        "internalName": "IndoMax21Provider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for IndoMax21Provider",
+        "fileSize": 23973,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-4db21be3268b0925e9dece41cf8e7eb877f3e5d33df739e388e1d85987800d2f"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/IndoxxiProvider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "IndoxxiProvider",
+        "internalName": "IndoxxiProvider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for INDOXXI",
+        "fileSize": 20362,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-dda641e2968c0041b9dc01ae15fcf510ccd2a3ebd3b039d29345032aa5535ebd"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/JavHeyProvider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "JavHeyProvider",
+        "internalName": "JavHeyProvider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for JavHeyProvider",
+        "fileSize": 21603,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-cf4484b0c0f36b14f50834b9bb24f01e36ba52af6fb150189b51b75e19289a4e"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/Kawanfilm.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "Kawanfilm",
+        "internalName": "Kawanfilm",
+        "authors": [
+            "ansrizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for Kawanfilm",
+        "fileSize": 28673,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-ad6af830139661b5c42122fe14add79e60f64cf3faa39af71003f26005b0d19d"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/KlikXXi.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "KlikXXi",
+        "internalName": "KlikXXi",
+        "authors": [
+            "ansrizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for KlikXXi",
+        "fileSize": 21196,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-93ee891cad007d699de9dc9738e67948530e1a22494d6366b4c06bbb18c4e126"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/KlikxxiProvider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "KlikxxiProvider",
+        "internalName": "KlikxxiProvider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for KlikxxiProvider",
+        "fileSize": 20322,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-309645fc2e59869c4c815caa3728dd2a3b8ac89fa7e09dd86c569bdd6c732148"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/KuramanimeProvider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "KuramanimeProvider",
+        "internalName": "KuramanimeProvider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for KuramanimeProvider",
+        "fileSize": 34000,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-fc4230e771b84b290ba690a8fab06895ce8d75daf466f72f8c4b67fe0576a7cd"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/KuronimeProvider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "KuronimeProvider",
+        "internalName": "KuronimeProvider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for KuronimeProvider",
+        "fileSize": 30360,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-043116406db4e16067aa9c6149c4fff9c7005984ebf2680994e1846a5f740001"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/LayarAsiaProvider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "LayarAsiaProvider",
+        "internalName": "LayarAsiaProvider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for LayarAsiaProvider",
+        "fileSize": 29096,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-40cfa935a93122a742b271af7f6e3bc2db3bf9b29743bf490ea9f4e0d8860230"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/LayarKacaProvider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "LayarKacaProvider",
+        "internalName": "LayarKacaProvider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for LayarKacaProvider",
+        "fileSize": 30870,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-b017fdb2fd6205aa2ed35f21a8585ebffd3d94260c8031786051c359a223edc0"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/LayarWarna.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "LayarWarna",
+        "internalName": "LayarWarna",
+        "authors": [
+            "ansrizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for LayarWarna",
+        "fileSize": 25478,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-f8c1bdfa77b790d2f63ffe9aaa084f9156be3c6e5b7edf7517a38beaf966fe09"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/LoklokProvider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "LoklokProvider",
+        "internalName": "LoklokProvider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for LoklokProvider",
+        "fileSize": 41167,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-8f94f547031942484e1f47f486fb172aba8bbc766c0f4363a77ec5cf6f9da292"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/MirainimeProvider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "MirainimeProvider",
+        "internalName": "MirainimeProvider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for MirainimeProvider",
+        "fileSize": 54805,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-becc5e3214eeac96a309166f4af5d0bb242979620fa4ac58fd6172c8a5274d14"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/MissAVProvider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "MissAVProvider",
+        "internalName": "MissAVProvider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for MissAV",
+        "fileSize": 18491,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-7cf4b9d0b3f4315507a7ed46ab76c8436aa3cb76b6d9dc3c622c49569413b560"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/MovieboxProvider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "MovieboxProvider",
+        "internalName": "MovieboxProvider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for MovieboxProvider",
+        "fileSize": 34250,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-6a66676231ab881e40f7ef04d4dd4b66d2719ae397aea725f0f12a7a9a3cca76"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/MynimekuProvider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "MynimekuProvider",
+        "internalName": "MynimekuProvider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for MynimekuProvider",
+        "fileSize": 31298,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-4c18f19571f8089f45591f0077c0ebfacf9f86625f768e56dfff088cb7f734ab"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/NekopoiProvider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "NekopoiProvider",
+        "internalName": "NekopoiProvider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for NekopoiProvider",
+        "fileSize": 37582,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-f985db0b313a64aa492bf0d3631a449a90cebc6299f10c1f7ea2b4e8926549bf"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/Ngefilm.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "Ngefilm",
+        "internalName": "Ngefilm",
+        "authors": [
+            "ansrizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for Ngefilm",
+        "fileSize": 23111,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-0f1be38a25a0eb6305169298c3ce719b54bed53919de2b45d13eae6669340bd7"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/NgeFilm21Provider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "NgeFilm21Provider",
+        "internalName": "NgeFilm21Provider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for NgeFilm21Provider",
+        "fileSize": 28563,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-4d834e34423e2a2ca117d15ac2394795e54a8ed9aaebcd85ac075d72e3db1b3b"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/NimegamiProvider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "NimegamiProvider",
+        "internalName": "NimegamiProvider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for NimegamiProvider",
+        "fileSize": 24133,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-8669362f576291e8f7c0b4fac486de4b85f1dcff722e51fc5b6a69ccf33c92ab"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/NomatProvider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "NomatProvider",
+        "internalName": "NomatProvider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for NomatProvider",
+        "fileSize": 16905,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-9c57b0c7b3fc90a063c08b1930d741ce244cdb3b71be1ce43f67549fcdfb98dd"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/NontonAnimeIDProvider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "NontonAnimeIDProvider",
+        "internalName": "NontonAnimeIDProvider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for NontonAnimeIDProvider",
+        "fileSize": 40284,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-b4ebead2ef0a6b87af5908d37dc7d03289fd3e423267528ea42190bb7d103e60"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/Oploverz.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "Oploverz",
+        "internalName": "Oploverz",
+        "authors": [
+            "ansrizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for Oploverz",
+        "fileSize": 22165,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-72a63b2e95a6ecc9c77ab56218d1aeb9e454254ddbd56c64a4bd5a72a561a00b"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/OppaDramaProvider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "OppaDramaProvider",
+        "internalName": "OppaDramaProvider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for OppaDramaProvider",
+        "fileSize": 26236,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-15d67cdf5bdcb84fb7fc3e37ba94e39dca6398b072e653971be055117a5f45ac"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/OtakudesuProvider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "OtakudesuProvider",
+        "internalName": "OtakudesuProvider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for OtakudesuProvider",
+        "fileSize": 35353,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-5513a1c5f68faf98521c1e193037238b03648f13071868b200148f65c16d1562"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/Pahe.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "Pahe",
+        "internalName": "Pahe",
+        "authors": [
+            "ansrizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for Pahe",
+        "fileSize": 13032,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-5620ef1ce0d49cb3861390652f30612b1e7362c565354138c0d049cf64692a8b"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/Pencurimovie.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "Pencurimovie",
+        "internalName": "Pencurimovie",
+        "authors": [
+            "ansrizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for Pencurimovie",
+        "fileSize": 17670,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-5c47bb50d03859eef6b4dd9d8d6e59be366a673f4b700483de7004ab3db60470"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/PencuriMovieProvider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "PencuriMovieProvider",
+        "internalName": "PencuriMovieProvider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for PencuriMovieProvider",
+        "fileSize": 15195,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-3d627baa9dd1924bbb1f5d16a795e081d077bd274bd41cec239f24bbd42c534c"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/Pusatfilm.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "Pusatfilm",
+        "internalName": "Pusatfilm",
+        "authors": [
+            "ansrizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for Pusatfilm",
+        "fileSize": 19455,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-d454dce0bc70615bc83e5b28a12d605ae4a64fa70e74ea13e4d636aa9d2960db"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/Pusatmovie.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "Pusatmovie",
+        "internalName": "Pusatmovie",
+        "authors": [
+            "ansrizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for Pusatmovie",
+        "fileSize": 24968,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-d2e7dc4cfe93ba41e8e6e40186785cac9ddeab584763d9231c7decce5fcdb728"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/Rebahin.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "Rebahin",
+        "internalName": "Rebahin",
+        "authors": [
+            "ansrizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for Rebahin",
+        "fileSize": 28485,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-2136a843bbe129d89100f5c1ad75147150d13e216b5bcc3a69dd1ae01d7e8a1d"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/SamehadakuProvider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "SamehadakuProvider",
+        "internalName": "SamehadakuProvider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for SamehadakuProvider",
+        "fileSize": 29533,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-9bb2c072715435ab8b362609d0cdcf9d9e854cfa0c870bc35d4d58b49280e938"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/Sarangfilm.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "Sarangfilm",
+        "internalName": "Sarangfilm",
+        "authors": [
+            "ansrizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for Sarangfilm",
+        "fileSize": 31009,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-ac3737093e9b952918ad0c1d027fc201a462fda18c7d209cf7f29570c8c62b29"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/Savefilm.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "Savefilm",
+        "internalName": "Savefilm",
+        "authors": [
+            "ansrizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for Savefilm",
+        "fileSize": 23196,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-94c9fa22e405c29a3c141657a83c217def1d8ccd3ec2083529bb77871ea90896"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/SemiRebahin.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "SemiRebahin",
+        "internalName": "SemiRebahin",
+        "authors": [
+            "ansrizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for SemiRebahin",
+        "fileSize": 15122,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-416e651764ab1e732bf39051f7ca7b86597287dd76f190e9625892378178e90e"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/SokujaProvider.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "SokujaProvider",
+        "internalName": "SokujaProvider",
+        "authors": [
+            "Ans Rizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for SokujaProvider",
+        "fileSize": 28210,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-8031bae3238ff98329a95e194d8e8746e347b33622cda2ed7b85c12fb710a715"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/ansrizal/anime/builds/WGFilm21.cs3",
+        "status": 3,
+        "version": 1,
+        "name": "WGFilm21",
+        "internalName": "WGFilm21",
+        "authors": [
+            "ansrizal"
+        ],
+        "description": "CloudStream 3 streaming provider extension module for WGFilm21",
+        "fileSize": 25166,
+        "repositoryUrl": "https://github.com/ansrizal/anime",
+        "apiVersion": 1,
+        "fileHash": "sha256-9039c29a3cecc85cc97d874ad4eb64eac9d0a9064ce8dc7e310f07367c556c2f"
+    }
+]

@@ -12,7 +12,7 @@ import okhttp3.Interceptor
 import okhttp3.Response
 import java.util.concurrent.atomic.AtomicReference
 
-class TurnstileInterceptor(private val targetCookie: String = "mirainime-session") : Interceptor {
+class TurnstileInterceptor(private val targetCookie: String = "cf_clearance") : Interceptor {
 
     @SuppressLint("SetJavaScriptEnabled", "WebViewClientOnReceivedSslError")
     override fun intercept(chain: Interceptor.Chain): Response {
@@ -25,21 +25,17 @@ class TurnstileInterceptor(private val targetCookie: String = "mirainime-session
 
         val existingCookies = cookieManager.getCookie(domainUrl) ?: ""
 
-        val initialResponse = chain.proceed(
-            originalRequest.newBuilder()
-                .apply {
-                    if (existingCookies.isNotBlank()) {
-                        header("Cookie", existingCookies)
-                    }
-                }
-                .build()
-        )
-
-        // Return if not 403/401 gate_required
-        if (initialResponse.code != 403 && initialResponse.code != 401 && initialResponse.code != 503) {
-            return initialResponse
+        if (existingCookies.contains("cf_clearance") || existingCookies.contains("__cf_bm") || existingCookies.contains("mirainime-session")) {
+            val response = chain.proceed(
+                originalRequest.newBuilder()
+                    .header("Cookie", existingCookies)
+                    .build(),
+            )
+            if (response.code != 403 && response.code != 503 && response.code != 401) {
+                return response
+            }
+            response.close()
         }
-        initialResponse.close()
 
         @Suppress("PrivateApi")
         val context = (try {
@@ -53,7 +49,7 @@ class TurnstileInterceptor(private val targetCookie: String = "mirainime-session
         val handler = Handler(Looper.getMainLooper())
         val userAgentRef = AtomicReference(
             originalRequest.header("User-Agent")
-                ?: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+                ?: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
         )
         val webViewRef = AtomicReference<WebView?>(null)
 
@@ -86,7 +82,7 @@ class TurnstileInterceptor(private val targetCookie: String = "mirainime-session
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     cookieManager.flush()
-                    // Auto-click player-gate ad button to trigger Turnstile verification
+                    // Auto-click player-gate ad button to trigger Turnstile verification on episode pages
                     view?.evaluateJavascript(
                         """
                         (function() {
@@ -104,7 +100,7 @@ class TurnstileInterceptor(private val targetCookie: String = "mirainime-session
             wv.loadUrl(loadUrl)
         }
 
-        repeat(20) { // Poll up to 10 seconds
+        repeat(20) { // Poll up to 10 seconds (20 * 500ms)
             Thread.sleep(500)
             handler.post {
                 webViewRef.get()?.evaluateJavascript(
@@ -125,8 +121,8 @@ class TurnstileInterceptor(private val targetCookie: String = "mirainime-session
             }
             cookieManager.flush()
             val cookies = cookieManager.getCookie(domainUrl) ?: ""
-            if (cookies.contains("mirainime-session") || cookies.contains("laravel_session")) {
-                // Keep checking until cookies synced
+            if (cookies.contains("cf_clearance") || cookies.contains("__cf_bm")) {
+                return@repeat
             }
         }
 

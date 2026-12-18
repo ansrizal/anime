@@ -96,7 +96,8 @@ class MirainimeProvider : MainAPI() {
         headers = desktopHeaders + mapOf(
             "X-Requested-With" to "XMLHttpRequest",
             "Accept" to "application/json, text/html, */*"
-        )
+        ),
+        interceptor = turnstileInterceptor
     )
     val body = res.text.trim()
 
@@ -189,7 +190,7 @@ class MirainimeProvider : MainAPI() {
     override suspend fun quickSearch(query: String): List<SearchResponse> {
         val url = "$mainUrl/search/live?q=${query.encodeUri()}"
         return try {
-            val responseText = app.get(url, headers = desktopHeaders).text
+            val responseText = app.get(url, headers = desktopHeaders, interceptor = turnstileInterceptor).text
             val items: List<LiveSearchResult> = jsonMapper.readValue(responseText)
             items.mapNotNull { item ->
                 val title = item.title ?: return@mapNotNull null
@@ -210,7 +211,7 @@ class MirainimeProvider : MainAPI() {
 
     override suspend fun search(query: String): List<SearchResponse> {
         val url = "$mainUrl/anime-list?q=${query.encodeUri()}"
-        val document = app.get(url, headers = desktopHeaders).document
+        val document = app.get(url, headers = desktopHeaders, interceptor = turnstileInterceptor).document
         val searchResults = mutableListOf<SearchResponse>()
 
         document.select(".ctx-card").forEach { card ->
@@ -250,7 +251,7 @@ class MirainimeProvider : MainAPI() {
 
     override suspend fun load(url: String): LoadResponse {
         val animeUrl = getProperAnimeLink(url)
-        val document = app.get(animeUrl, headers = desktopHeaders).document
+        val document = app.get(animeUrl, headers = desktopHeaders, interceptor = turnstileInterceptor).document
         val docHtml = document.html()
         val docText = document.text()
 
@@ -302,7 +303,7 @@ class MirainimeProvider : MainAPI() {
             val firstEpUrl = document.selectFirst("a[href*=\"/episode/\"]")?.attr("href")?.let { fixUrl(it) }
                 ?: "$mainUrl/anime/$slug/episode/1"
             try {
-                parsePlayerOptions(app.get(firstEpUrl, headers = desktopHeaders).text)
+                parsePlayerOptions(app.get(firstEpUrl, headers = desktopHeaders, interceptor = turnstileInterceptor).text)
             } catch (_: Exception) {
             }
         }
@@ -315,7 +316,7 @@ class MirainimeProvider : MainAPI() {
             for (pageNum in 1..minOf(totalPages, 50)) {
                 try {
                     val pageDoc = if (pageNum == 1) document
-                    else app.get("$animeUrl?page=$pageNum", headers = desktopHeaders).document
+                    else app.get("$animeUrl?page=$pageNum", headers = desktopHeaders, interceptor = turnstileInterceptor).document
                     pageDoc.select("a[href*=\"/episode/\"], button[onclick*=\"__goEpisode\"]").forEach { elem ->
                         val epUrl = if (elem.tagName() == "a") {
                             fixUrl(elem.attr("href"))
@@ -457,7 +458,7 @@ class MirainimeProvider : MainAPI() {
             cookieJar["XSRF-TOKEN"]?.let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrNull() }
 
         suspend fun sGet(url: String, extra: Map<String, String> = emptyMap()): NiceResponse {
-            val res = app.get(url, headers = desktopHeaders + extra, cookies = cookieJar.toMap())
+            val res = app.get(url, headers = desktopHeaders + extra, cookies = cookieJar.toMap(), interceptor = turnstileInterceptor)
             cookieJar.putAll(res.cookies)
             return res
         }

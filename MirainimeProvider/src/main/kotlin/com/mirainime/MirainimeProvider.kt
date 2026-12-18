@@ -497,6 +497,7 @@ class MirainimeProvider : MainAPI() {
                     clean.contains("mirainime.com/storage/") ||
                     clean.contains("b2.mirainime") ||
                     clean.contains("dl.mirainime") ||
+                    clean.contains("stream.mirainime") ||
                     clean.contains("my.id")
         }
 
@@ -529,6 +530,36 @@ class MirainimeProvider : MainAPI() {
                 }
             )
             foundLinks = true
+        }
+
+        suspend fun resolveDownloadLink(href: String): String {
+            val fixHref = fixUrl(href)
+            if (!fixHref.startsWith("http")) return ""
+
+            // 1. Ekstrak dari parameter URL (mis. ?url=..., ?link=..., ?data=...)
+            val paramRegex = Regex("[?&](?:url|link|target|data|dest|redirect|to)=([^&]+)")
+            val paramValue = paramRegex.find(fixHref)?.groupValues?.get(1)
+            if (!paramValue.isNullOrBlank()) {
+                val decodedUrl = runCatching { URLDecoder.decode(paramValue, "UTF-8") }.getOrDefault(paramValue)
+                if (decodedUrl.startsWith("http")) return decodedUrl
+                val b64Decoded = runCatching {
+                    String(java.util.Base64.getDecoder().decode(decodedUrl), Charsets.UTF_8)
+                }.getOrNull()
+                if (b64Decoded != null && b64Decoded.startsWith("http")) return b64Decoded
+            }
+
+            // 2. Jika link berada di domain mirainime tetapi bukan direct video, ikuti redirect HTTP
+            if (fixHref.contains("mirainime.com") && !isDirectVideoUrl(fixHref)) {
+                try {
+                    val res = app.get(fixHref, headers = desktopHeaders)
+                    if (res.url.isNotBlank() && res.url != fixHref && res.url.startsWith("http")) {
+                        return res.url
+                    }
+                } catch (_: Exception) {
+                }
+            }
+
+            return fixHref
         }
 
         suspend fun processUrl(url: String, label: String?, referer: String) {
@@ -584,6 +615,7 @@ class MirainimeProvider : MainAPI() {
         var embedUrlFromPage: String? = null
         var downloadUrlFromPage: String? = null
 
+        var epDocHtml = ""
         for (candidate in epPageCandidates) {
             try {
                 val res = sGet(candidate)
@@ -591,6 +623,7 @@ class MirainimeProvider : MainAPI() {
                 val html = res.text
                 val doc = res.document
                 epPageUrl = candidate
+                epDocHtml = html
 
                 csrfToken = doc.selectFirst("meta[name=csrf-token]")?.attr("content")?.ifBlank { null }
                     ?: Regex("window\\.csrfToken\\s*=\\s*'([^']+)'").find(html)?.groupValues?.get(1)
@@ -638,6 +671,15 @@ class MirainimeProvider : MainAPI() {
         }
         refreshAjaxTokens()
 
+        // Pindai langsung b2PlayerOptions jika sudah berisi URL video
+        extractPlayerOptionsJson(epDocHtml)?.let { processJsonText(it, epPageUrl) }
+
+        // Pindai URL video mentah di halaman episode
+        Regex("https?:\\\\?/\\\\?/[^\"'\\s<>]+?\\.(?:m3u8|mp4|mkv|webm)[^\"'\\s<>]*").findAll(epDocHtml).forEach {
+            val u = it.value.replace("\\/", "/")
+            if (!isHtmlWebpageUrl(u)) processUrl(u, null, epPageUrl)
+        }
+
         // ---------- 2. Buka gerbang iklan (sama seperti tombol "Tonton iklan") ----------
         suspend fun unlockGate(): Boolean {
             if (epId.isNullOrBlank()) return false
@@ -654,6 +696,7 @@ class MirainimeProvider : MainAPI() {
                         ),
                         ajaxHeaders + mapOf("Content-Type" to "application/json")
                     )
+                    if (res.code >= 400 && res.code != 422) break
                     val tree = runCatching { jsonMapper.readTree(res.text) }.getOrNull() ?: break
                     val ok = tree.get("ok")?.asBoolean() == true
                     if (!ok) break
@@ -690,6 +733,7 @@ class MirainimeProvider : MainAPI() {
                     if (!exp.isNullOrBlank() && !sig.isNullOrBlank()) xStreamToken = "$exp.$sig"
                     mirrorToken = node.get("mirrorToken")?.asText()?.ifBlank { null } ?: mirrorToken
                 }
+                processJsonText(json, epPageUrl)
             }
             Regex("<meta name=\"csrf-token\" content=\"([^\"]+)\"").find(html)?.groupValues?.get(1)?.let {
                 csrfToken = it
@@ -701,22 +745,29 @@ class MirainimeProvider : MainAPI() {
         // ---------- 3. Endpoint JSON stream (dengan cookie + token) ----------
         val slugs = listOf(realSlug, urlSlug, "$urlSlug-sub-indo").distinct()
         val jsonEndpoints = buildList {
-            slugs.forEach { add("$mainUrl/anime/$it/episode/$epNum/streams") }
+            slugs.forEach {
+                add("$mainUrl/anime/$it/episode/$epNum/streams")
+                add("$mainUrl/embed/$it/$epNum/streams")
+            }
             if (!epId.isNullOrBlank()) {
                 add("$mainUrl/episode/$epId/streams")
                 add("$mainUrl/player/streams/$epId")
+                add("$mainUrl/embed/$epId/streams")
             }
         }.distinct()
 
         suspend fun tryJsonEndpoint(url: String, retryGate: Boolean = true) {
             try {
                 refreshAjaxTokens()
-                val res = sGet(url, ajaxHeaders)
-                if ((res.code == 403 || res.code == 401) && retryGate) {
+                val isEmbedEndpoint = url.contains("/embed/")
+                val ref = if (isEmbedEndpoint) "$mainUrl/embed/$urlSlug/$epNum" else epPageUrl
+                val headers = ajaxHeaders + mapOf("Referer" to ref)
+                val res = sGet(url, headers)
+                if ((res.code == 403 || res.code == 401) && retryGate && !isEmbedEndpoint) {
                     if (unlockGate()) tryJsonEndpoint(url, retryGate = false)
                     return
                 }
-                if (res.code < 400) processJsonText(res.text, epPageUrl)
+                if (res.code < 400) processJsonText(res.text, ref)
             } catch (_: Exception) {
             }
         }
@@ -774,7 +825,7 @@ class MirainimeProvider : MainAPI() {
             }
         }
 
-        // ---------- 5. Halaman download ----------
+        // ---------- 5. Halaman download (dengan resolusi redirect) ----------
         if (!foundLinks) {
             val downloadUrls = (listOfNotNull(downloadUrlFromPage) +
                     slugs.map { "$mainUrl/anime/$it/episode/$epNum/download" }).distinct()
@@ -784,12 +835,19 @@ class MirainimeProvider : MainAPI() {
                     if (res.code >= 400) continue
                     val dlDoc = res.document
                     for (link in dlDoc.select("a[href]")) {
-                        val href = fixUrl(link.attr("href"))
-                        if (!href.startsWith("http") || href == dlUrl || isHtmlWebpageUrl(href)) continue
-                        if (href.startsWith(mainUrl) && !isDirectVideoUrl(href)) continue
+                        val rawHref = link.attr("href").trim()
+                        if (rawHref.isBlank() || rawHref.contains("javascript:")) continue
+                        val href = fixUrl(rawHref)
+                        if (!href.startsWith("http") || href == dlUrl) continue
+
+                        val resolvedUrl = resolveDownloadLink(href)
+                        if (resolvedUrl.isBlank() || isHtmlWebpageUrl(resolvedUrl)) continue
+
                         val combinedText = "${link.text()} ${link.parent()?.text() ?: ""}"
                         val label = Regex("(\\d{3,4})p?").find(combinedText)?.groupValues?.get(1)?.let { "${it}p" }
-                        processUrl(href, label ?: "Download", dlUrl)
+                            ?: link.text().ifBlank { "Download" }
+
+                        processUrl(resolvedUrl, label, dlUrl)
                     }
                     if (foundLinks) break
                 } catch (_: Exception) {

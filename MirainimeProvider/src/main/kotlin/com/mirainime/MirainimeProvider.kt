@@ -33,6 +33,8 @@ class MirainimeProvider : MainAPI() {
 
     private val jsonMapper = jacksonObjectMapper()
 
+    private val turnstileInterceptor = TurnstileInterceptor("mirainime-session")
+
     private val userAgent =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
@@ -742,10 +744,12 @@ class MirainimeProvider : MainAPI() {
         }
         refreshAjaxTokens()
 
-        // ---------- 3. Endpoint JSON stream (dengan cookie + token) ----------
+        // ---------- 3. Endpoint JSON stream (dengan cookie + token + Turnstile) ----------
         val slugs = listOf(realSlug, urlSlug, "$urlSlug-sub-indo").distinct()
         val jsonEndpoints = buildList {
             slugs.forEach {
+                add("$mainUrl/anime/$it/episode/$epNum/json?preflight=1")
+                add("$mainUrl/anime/$it/episode/$epNum/json")
                 add("$mainUrl/anime/$it/episode/$epNum/streams")
                 add("$mainUrl/embed/$it/$epNum/streams")
             }
@@ -762,7 +766,8 @@ class MirainimeProvider : MainAPI() {
                 val isEmbedEndpoint = url.contains("/embed/")
                 val ref = if (isEmbedEndpoint) "$mainUrl/embed/$urlSlug/$epNum" else epPageUrl
                 val headers = ajaxHeaders + mapOf("Referer" to ref)
-                val res = sGet(url, headers)
+                val res = app.get(url, headers = headers, interceptor = turnstileInterceptor, cookies = cookieJar.toMap())
+                cookieJar.putAll(res.cookies)
                 if ((res.code == 403 || res.code == 401) && retryGate && !isEmbedEndpoint) {
                     if (unlockGate()) tryJsonEndpoint(url, retryGate = false)
                     return

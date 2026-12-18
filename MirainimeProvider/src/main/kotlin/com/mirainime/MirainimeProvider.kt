@@ -580,6 +580,7 @@ class MirainimeProvider : MainAPI() {
         var mirrorToken: String? = null
         var grantUrl = "$mainUrl/player/gate/ad"
         var passUntil = 0L
+        var clicksRequired = 4
         var embedUrlFromPage: String? = null
         var downloadUrlFromPage: String? = null
 
@@ -599,6 +600,9 @@ class MirainimeProvider : MainAPI() {
                     ?: doc.selectFirst("[data-episode-id]")?.attr("data-episode-id")?.ifBlank { null }
                 grantUrl = gate?.attr("data-grant-url")?.ifBlank { null } ?: grantUrl
                 passUntil = gate?.attr("data-pass-until")?.toLongOrNull() ?: 0L
+                clicksRequired = gate?.attr("data-ad-clicks-required")?.toIntOrNull()
+                    ?: gate?.attr("data-ad-clicks")?.toIntOrNull()
+                    ?: 4
 
                 embedUrlFromPage = Regex("\"embedUrl\"\\s*:\\s*\"([^\"]+)\"").find(html)
                     ?.groupValues?.get(1)?.replace("\\/", "/")
@@ -637,19 +641,37 @@ class MirainimeProvider : MainAPI() {
         // ---------- 2. Buka gerbang iklan (sama seperti tombol "Tonton iklan") ----------
         suspend fun unlockGate(): Boolean {
             if (epId.isNullOrBlank()) return false
-            return try {
-                refreshAjaxTokens()
-                val res = sPostJson(
-                    grantUrl,
-                    mapOf("episode_id" to (epId!!.toIntOrNull() ?: epId)),
-                    ajaxHeaders + mapOf("Content-Type" to "application/json")
-                )
-                val ok = runCatching { jsonMapper.readTree(res.text).get("ok")?.asBoolean() }.getOrNull() == true
-                refreshAjaxTokens()
-                ok
-            } catch (_: Exception) {
-                false
+            var isGranted = false
+            val maxTries = maxOf(clicksRequired, 10)
+            for (i in 1..maxTries) {
+                try {
+                    refreshAjaxTokens()
+                    val res = sPostJson(
+                        grantUrl,
+                        mapOf(
+                            "episode_id" to (epId!!.toIntOrNull() ?: epId),
+                            "cf-turnstile-response" to ""
+                        ),
+                        ajaxHeaders + mapOf("Content-Type" to "application/json")
+                    )
+                    val tree = runCatching { jsonMapper.readTree(res.text) }.getOrNull() ?: break
+                    val ok = tree.get("ok")?.asBoolean() == true
+                    if (!ok) break
+
+                    val grantedNode = tree.get("granted")
+                    val isGrantedFalse = grantedNode != null && grantedNode.isBoolean && !grantedNode.asBoolean()
+                    val passUntilVal = tree.get("pass_until")?.asLong(0) ?: 0L
+
+                    if (!isGrantedFalse || passUntilVal > 0) {
+                        isGranted = true
+                        break
+                    }
+                } catch (_: Exception) {
+                    break
+                }
             }
+            refreshAjaxTokens()
+            return isGranted
         }
 
         if (passUntil <= System.currentTimeMillis() / 1000) {

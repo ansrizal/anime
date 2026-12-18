@@ -222,89 +222,24 @@ class KuronimeProvider : MainAPI() {
             }
         )
 
-        // 2. Parse Master Playlist to generate single-resolution master playlists containing BOTH audio and video tracks
+        // 2. Extracted M3U8 quality variants pointing to master URL to preserve audio tracks (#EXT-X-MEDIA:TYPE=AUDIO)
+        // while allowing Cloudstream's automatic quality preference selection (e.g. 720p, 480p) to work seamlessly.
         try {
-            val masterContent = app.get(url, headers = headers).text
-
-            // Extract audio track URI if present (#EXT-X-MEDIA:TYPE=AUDIO,...,URI="...")
-            val audioUriRegex = Regex("""#EXT-X-MEDIA:TYPE=AUDIO[^\n]*URI=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-            val audioMatch = audioUriRegex.find(masterContent)
-            val rawAudioUri = audioMatch?.groupValues?.getOrNull(1)
-            val absoluteAudioUrl = rawAudioUri?.let { URI.create(url).resolve(it).toString() }
-
-            // Parse resolution variants: #EXT-X-STREAM-INF followed by variant URL
-            val lines = masterContent.lines()
-            var i = 0
-            while (i < lines.size) {
-                val line = lines[i].trim()
-                if (line.startsWith("#EXT-X-STREAM-INF", ignoreCase = true)) {
-                    val streamInfLine = line
-                    var j = i + 1
-                    while (j < lines.size && (lines[j].trim().isEmpty() || lines[j].trim().startsWith("#"))) {
-                        j++
-                    }
-                    if (j < lines.size) {
-                        val variantUri = lines[j].trim()
-                        val absoluteVariantUrl = URI.create(url).resolve(variantUri).toString()
-
-                        val resMatch = Regex("""RESOLUTION=(\d+x\d+)""", RegexOption.IGNORE_CASE).find(streamInfLine)
-                        val resStr = resMatch?.groupValues?.getOrNull(1)
-                        val qualityNum = getQualityFromName(resStr)
-                            .takeIf { it != Qualities.Unknown.value }
-                            ?: getQualityFromName(variantUri)
-
-                        val label = if (qualityNum != Qualities.Unknown.value) "${qualityNum}p" else "HD"
-
-                        // Build a mini master M3U8 payload with both audio & video tracks so ExoPlayer plays audio + specific resolution
-                        val finalUrl = if (!absoluteAudioUrl.isNullOrBlank()) {
-                            val miniMaster = "#EXTM3U\n" +
-                                    "#EXT-X-VERSION:3\n" +
-                                    "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"Audio\",DEFAULT=YES,AUTOSELECT=YES,URI=\"$absoluteAudioUrl\"\n" +
-                                    "#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=${resStr ?: "1280x720"},AUDIO=\"audio\"\n" +
-                                    "$absoluteVariantUrl"
-                            "data:application/vnd.apple.mpegurl;base64," + android.util.Base64.encodeToString(
-                                miniMaster.toByteArray(Charsets.UTF_8),
-                                android.util.Base64.NO_WRAP
-                            )
-                        } else {
-                            absoluteVariantUrl
-                        }
-
-                        callback(
-                            ExtractorLink(
-                                source = name,
-                                name = "$name $label",
-                                url = finalUrl,
-                                referer = "$mainUrl/",
-                                quality = qualityNum,
-                                type = ExtractorLinkType.M3U8,
-                                headers = headers
-                            )
-                        )
-                        i = j
-                    }
-                }
-                i++
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-            // Fallback using M3u8Helper if manual parsing fails
-            try {
-                M3u8Helper.generateM3u8(name, url, "$mainUrl/", headers = headers).forEach { link ->
-                    callback(
-                        ExtractorLink(
-                            source = link.source,
-                            name = link.name,
-                            url = link.url,
-                            referer = link.referer,
-                            quality = link.quality,
-                            type = ExtractorLinkType.M3U8,
-                            headers = headers
-                        )
+            M3u8Helper.generateM3u8(name, url, "$mainUrl/", headers = headers).forEach { link ->
+                callback(
+                    ExtractorLink(
+                        source = link.source,
+                        name = link.name,
+                        url = url,
+                        referer = "$mainUrl/",
+                        quality = link.quality,
+                        type = ExtractorLinkType.M3U8,
+                        headers = headers
                     )
-                }
-            } catch (_: Exception) {}
-        }
+                )
+            }
+        } catch (_: Exception) {}
+
         return true
     }
 

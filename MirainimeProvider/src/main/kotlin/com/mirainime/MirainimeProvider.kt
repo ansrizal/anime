@@ -342,7 +342,8 @@ class MirainimeProvider : MainAPI() {
     }
 
     // =====================================================================
-    //  LOAD LINKS (ALL SERVERS: GDRIVE MP4 + HLS + SOURCES)
+    //  LOAD LINKS (SESUAI player.js: /json?preflight=1, stream_urls,
+    //  gdrive_sources, alternates, hls_url, mirror-on-demand)
     // =====================================================================
 
     private fun qualityFromLabel(label: String?): Int {
@@ -364,7 +365,6 @@ class MirainimeProvider : MainAPI() {
         "direct", "direct_url", "video", "video_url", "embed", "embed_url", "mirror", "mirror_url"
     )
 
-    // spriteurl & sprite ditambahkan agar thumbnail preview .vtt tidak dianggap subtitle
     private val ignoreKeys = setOf(
         "poster", "posterurl", "thumbnail", "thumb", "image", "logo", "logourl", "cover",
         "prevurl", "nexturl", "gridurl", "avatar", "banner", "ad_url", "adurl", "share_url",
@@ -573,58 +573,8 @@ class MirainimeProvider : MainAPI() {
             }
         }
 
-        /**
-         * Parser khusus untuk struktur JSON endpoint `/streams` (gdriveSources, hlsUrl, sources)
-         * + fallback ke harvestUrls jika strukturnya berbeda.
-         */
-        suspend fun processJsonText(text: String, referer: String): Boolean {
-            val before = foundLinks
-            val trimmed = text.trim()
-            if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return false
-            val root = runCatching { jsonMapper.readTree(trimmed) }.getOrNull() ?: return false
-
-            // 1. GDrive Direct MP4 (720p, 480p, 360p) - selalu diprioritaskan karena full & lancar
-            root.get("gdriveSources")?.takeIf { it.isArray }?.forEach { node ->
-                val url = node.get("url")?.asText()?.trim()?.replace("\\/", "/") ?: return@forEach
-                val res = node.get("resolution")?.asText()?.ifBlank { null } ?: "Auto"
-                addDirectLink("Mirainime MP4 ($res)", qualityFromLabel(res), url, referer)
-            }
-
-            // 2. HLS Stream (.m3u8)
-            root.get("hlsUrl")?.asText()?.trim()?.replace("\\/", "/")?.takeIf { it.startsWith("http") }?.let { hls ->
-                addDirectLink("Mirainime HLS (Auto)", Qualities.Unknown.value, hls, referer)
-            }
-
-            // 3. Array sources (jika suatu saat terisi)
-            root.get("sources")?.takeIf { it.isArray }?.forEach { node ->
-                val url = (node.get("url") ?: node.get("file") ?: node.get("src"))
-                    ?.asText()?.trim()?.replace("\\/", "/") ?: return@forEach
-                val res = (node.get("resolution") ?: node.get("quality") ?: node.get("label"))
-                    ?.asText()?.ifBlank { null } ?: "Server"
-                val name = node.get("name")?.asText()?.ifBlank { null } ?: "Mirainime $res"
-                processUrl(url, name, referer)
-            }
-
-            // 4. Fallback recursive harvester untuk format JSON lain
-            val found = mutableListOf<FoundUrl>()
-            harvestUrls(root, null, null, found)
-            for (f in found) {
-                if (f.isSubtitle) {
-                    subtitleCallback(SubtitleFile(f.label ?: "Indonesia", fixUrl(f.url)))
-                } else {
-                    processUrl(f.url, f.label, referer)
-                }
-            }
-            return foundLinks && !before
-        }
-
-        // ---------- 1. Buka halaman episode ----------
-        val epPageCandidates = listOf(
-            "$mainUrl/anime/$urlSlug/episode/$epNum",
-            "$mainUrl/anime/$urlSlug-sub-indo/episode/$epNum"
-        ).distinct()
-
-        var epPageUrl = epPageCandidates.first()
+        // State token yang bisa diperbarui oleh response `/json`
+        var epPageUrl = "$mainUrl/anime/$urlSlug/episode/$epNum"
         var realSlug = urlSlug
         var epId: String? = null
         var csrfToken: String? = null
@@ -637,12 +587,106 @@ class MirainimeProvider : MainAPI() {
         var downloadUrlFromPage: String? = null
         var epDocHtml = ""
 
+        /**
+         * Memproses JSON sesuai struktur asli di player.js:
+         * - stream_urls (dengan alternates)
+         * - gdrive_sources / gdriveSources (dengan alternates)
+         * - hls_url / hlsUrl
+         * - sources
+         */
+        suspend fun processJsonText(text: String, referer: String): Pair<Boolean, Boolean> {
+            val before = foundLinks
+            val trimmed = text.trim()
+            if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return false to false
+            val root = runCatching { jsonMapper.readTree(trimmed) }.getOrNull() ?: return false to false
+
+            // Update mirror_token jika ada di response (sesuai player.js)
+            (root.get("mirror_token") ?: root.get("mirrorToken"))
+                ?.asText()?.ifBlank { null }?.let { mirrorToken = it }
+
+            val gateRequired = root.get("error")?.asText() == "gate_required"
+
+            suspend fun parseSourceArray(arrNode: JsonNode?, prefix: String) {
+                arrNode?.takeIf { it.isArray }?.forEach { node ->
+                    val res = (node.get("resolution") ?: node.get("quality") ?: node.get("label"))
+                        ?.asText()?.ifBlank { null } ?: "Auto"
+                    val q = qualityFromLabel(res)
+                    val mainUrlItem = (node.get("url") ?: node.get("file") ?: node.get("src"))
+                        ?.asText()?.trim()?.replace("\\/", "/")
+                    if (!mainUrlItem.isNullOrBlank()) {
+                        addDirectLink("$prefix ($res)", q, mainUrlItem, referer)
+                    }
+                    // Parse mirror alternates sesuai _allUrlsFor() di player.js
+                    node.get("alternates")?.takeIf { it.isArray }?.forEachIndexed { idx, alt ->
+                        val altUrl = (if (alt.isTextual) alt.asText() else alt.get("url")?.asText())
+                            ?.trim()?.replace("\\/", "/")
+                        if (!altUrl.isNullOrBlank()) {
+                            addDirectLink("$prefix Mirror ${idx + 1} ($res)", q, altUrl, referer)
+                        }
+                    }
+                }
+            }
+
+            // 1. stream_urls (utama dari /json?preflight=1)
+            parseSourceArray(root.get("stream_urls"), "Mirainime Stream")
+
+            // 2. gdrive_sources & gdriveSources
+            parseSourceArray(root.get("gdrive_sources"), "Mirainime MP4")
+            parseSourceArray(root.get("gdriveSources"), "Mirainime MP4")
+
+            // 3. hls_url & hlsUrl
+            (root.get("hls_url") ?: root.get("hlsUrl"))
+                ?.asText()?.trim()?.replace("\\/", "/")
+                ?.takeIf { it.startsWith("http") }
+                ?.let { hls ->
+                    addDirectLink("Mirainime HLS (Auto)", Qualities.Unknown.value, hls, referer)
+                }
+
+            // 4. sources
+            root.get("sources")?.takeIf { it.isArray }?.forEach { node ->
+                val url = (node.get("url") ?: node.get("file") ?: node.get("src"))
+                    ?.asText()?.trim()?.replace("\\/", "/") ?: return@forEach
+                val res = (node.get("resolution") ?: node.get("quality") ?: node.get("label"))
+                    ?.asText()?.ifBlank { null } ?: "Server"
+                val name = node.get("name")?.asText()?.ifBlank { null } ?: "Mirainime $res"
+                processUrl(url, name, referer)
+
+                node.get("alternates")?.takeIf { it.isArray }?.forEachIndexed { idx, alt ->
+                    val altUrl = (if (alt.isTextual) alt.asText() else alt.get("url")?.asText())
+                        ?.trim()?.replace("\\/", "/")
+                    if (!altUrl.isNullOrBlank()) {
+                        processUrl(altUrl, "$name (Mirror ${idx + 1})", referer)
+                    }
+                }
+            }
+
+            // 5. Fallback recursive harvester untuk format JSON lain
+            val found = mutableListOf<FoundUrl>()
+            harvestUrls(root, null, null, found)
+            for (f in found) {
+                if (f.isSubtitle) {
+                    subtitleCallback(SubtitleFile(f.label ?: "Indonesia", fixUrl(f.url)))
+                } else {
+                    processUrl(f.url, f.label, referer)
+                }
+            }
+
+            return (foundLinks && !before) to gateRequired
+        }
+
+        // ---------- 1. Buka halaman episode ----------
+        val epPageCandidates = listOf(
+            "$mainUrl/anime/$urlSlug/episode/$epNum",
+            "$mainUrl/anime/$urlSlug-sub-indo/episode/$epNum"
+        ).distinct()
+
         fun extractTokensFromPlayerOptions(json: String) {
             runCatching {
                 val node = jsonMapper.readTree(json)
                 realSlug = node.get("slug")?.asText()?.ifBlank { null } ?: realSlug
                 if (epId.isNullOrBlank()) epId = node.get("episodeId")?.asText()?.ifBlank { null }
 
+                // Sesuai _streamToken(e) di player.js: exp + "." + sigs[String(ep)]
                 val tokens = node.get("streamTokens")
                 val exp = tokens?.get("exp")?.asText()
                 val sigs = tokens?.get("sigs")
@@ -655,7 +699,9 @@ class MirainimeProvider : MainAPI() {
                 } else if (!sig.isNullOrBlank() && sig.contains(".")) {
                     xStreamToken = sig
                 }
-                mirrorToken = node.get("mirrorToken")?.asText()?.ifBlank { null } ?: mirrorToken
+
+                mirrorToken = (node.get("mirrorToken") ?: node.get("mirror_token"))
+                    ?.asText()?.ifBlank { null } ?: mirrorToken
             }
         }
 
@@ -669,7 +715,7 @@ class MirainimeProvider : MainAPI() {
                 epDocHtml = html
 
                 csrfToken = doc.selectFirst("meta[name=csrf-token]")?.attr("content")?.ifBlank { null }
-                    ?: Regex("window\\.csrfToken\\s*=\\s*'([^']+)'").find(html)?.groupValues?.get(1)
+                    ?: Regex("window\\.csrfToken\\s*=\\s*['\"]([^'\"]+)['\"]").find(html)?.groupValues?.get(1)
 
                 val gate = doc.selectFirst("#player-gate")
                 epId = gate?.attr("data-episode-id")?.ifBlank { null }
@@ -703,6 +749,7 @@ class MirainimeProvider : MainAPI() {
         }
         refreshAjaxTokens()
 
+        // Ambil source jika sudah tersedia di window.b2PlayerOptions
         extractPlayerOptionsJson(epDocHtml)?.let { processJsonText(it, epPageUrl) }
 
         // ---------- 2. Buka gerbang iklan ----------
@@ -759,10 +806,14 @@ class MirainimeProvider : MainAPI() {
         }
         refreshAjaxTokens()
 
-        // ---------- 3. Endpoint JSON stream (Selalu dijalankan agar semua server masuk) ----------
+        // ---------- 3. Endpoint JSON resmi dari player.js (`/json?preflight=1`) + fallback ----------
         val slugs = listOf(realSlug, urlSlug, "$urlSlug-sub-indo").distinct()
         val jsonEndpoints = buildList {
             slugs.forEach {
+                // Endpoint utama sesuai player.js
+                add("$mainUrl/anime/$it/episode/$epNum/json?preflight=1")
+                add("$mainUrl/anime/$it/episode/$epNum/json")
+                // Fallback endpoint lama
                 add("$mainUrl/anime/$it/episode/$epNum/streams")
                 add("$mainUrl/embed/$it/$epNum/streams")
             }
@@ -785,7 +836,11 @@ class MirainimeProvider : MainAPI() {
                     return false
                 }
                 if (res.code < 400) {
-                    return processJsonText(res.text, ref)
+                    val (gotLinks, gateRequired) = processJsonText(res.text, ref)
+                    if (gateRequired && retryGate && !isEmbedEndpoint) {
+                        if (unlockGate()) return tryJsonEndpoint(url, retryGate = false)
+                    }
+                    return gotLinks
                 }
             } catch (_: Exception) {
             }
@@ -795,6 +850,27 @@ class MirainimeProvider : MainAPI() {
         for (endpoint in jsonEndpoints) {
             val gotStreamFromEndpoint = tryJsonEndpoint(endpoint)
             if (gotStreamFromEndpoint) break
+        }
+
+        // ---------- 3b. Mirror on-demand (sesuai _reportMirrorNeeded di player.js) ----------
+        if (!foundLinks && !epId.isNullOrBlank() && !mirrorToken.isNullOrBlank()) {
+            val resList = listOf("720p", "480p", "360p")
+            for (resLabel in resList) {
+                runCatching {
+                    refreshAjaxTokens()
+                    sPostJson(
+                        "$mainUrl/episode/${epId!!.encodeUri()}/mirror-on-demand",
+                        mapOf("res" to resLabel),
+                        ajaxHeaders
+                    )
+                }
+            }
+            // Cek ulang endpoint /json setelah memicu mirror-on-demand
+            for (slugItem in slugs) {
+                if (tryJsonEndpoint("$mainUrl/anime/$slugItem/episode/$epNum/json?preflight=1", retryGate = false)) {
+                    break
+                }
+            }
         }
 
         // ---------- 4. Halaman embed (Fallback jika belum ada link) ----------

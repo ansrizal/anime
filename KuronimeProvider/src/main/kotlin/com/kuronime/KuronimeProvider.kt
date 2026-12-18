@@ -222,13 +222,14 @@ class KuronimeProvider : MainAPI() {
             }
         )
 
-        // 2. Extracted M3U8 quality variants with full headers and M3U8 link type
+        // 2. Extracted M3U8 quality variants with master URL fallback to preserve audio tracks (#EXT-X-MEDIA:TYPE=AUDIO)
+        // while allowing Cloudstream's automatic quality preference selection (e.g. 720p, 480p) to work seamlessly.
         M3u8Helper.generateM3u8(name, url, "$mainUrl/", headers = headers).forEach { link ->
             callback(
                 ExtractorLink(
                     source = link.source,
                     name = link.name,
-                    url = link.url,
+                    url = url,
                     referer = link.referer,
                     quality = link.quality,
                     type = ExtractorLinkType.M3U8,

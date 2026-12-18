@@ -53,10 +53,6 @@ class MirainimeProvider : MainAPI() {
         }
     }
 
-    /**
-     * Mengambil objek JSON `window.b2PlayerOptions = {...};` dengan pencocokan kurung kurawal
-     * (aman walau judul episode mengandung karakter `};`).
-     */
     private fun extractPlayerOptionsJson(html: String): String? {
         val marker = Regex("window\\.b2PlayerOptions\\s*=\\s*").find(html) ?: return null
         var i = marker.range.last + 1
@@ -292,10 +288,8 @@ class MirainimeProvider : MainAPI() {
             }
         }
 
-        // 1. b2PlayerOptions di halaman detail (jika ada)
         parsePlayerOptions(docHtml)
 
-        // 2. Halaman episode pertama memuat window.b2PlayerOptions berisi SEMUA episode
         if (episodesList.isEmpty()) {
             val firstEpUrl = document.selectFirst("a[href*=\"/episode/\"]")?.attr("href")?.let { fixUrl(it) }
                 ?: "$mainUrl/anime/$slug/episode/1"
@@ -305,7 +299,6 @@ class MirainimeProvider : MainAPI() {
             }
         }
 
-        // 3. Fallback: scrape link episode dari halaman detail (?page=N)
         if (episodesList.isEmpty()) {
             val totalEpCount = Regex("(?i)(?:numberOfEpisodes|Total\\s*Episodes?)[^\\d]*(\\d+)")
                 .find(docHtml)?.groupValues?.get(1)?.toIntOrNull() ?: 52
@@ -349,7 +342,7 @@ class MirainimeProvider : MainAPI() {
     }
 
     // =====================================================================
-    //  LOAD LINKS
+    //  LOAD LINKS (ALL SERVERS: GDRIVE MP4 + HLS + SOURCES)
     // =====================================================================
 
     private fun qualityFromLabel(label: String?): Int {
@@ -365,24 +358,23 @@ class MirainimeProvider : MainAPI() {
         }
     }
 
-    /** Key JSON yang biasanya berisi URL video/stream. */
     private val urlKeys = setOf(
         "url", "src", "file", "link", "source", "stream", "stream_url", "streamurl",
         "hls", "hlsurl", "hls_url", "m3u8", "playlist", "download", "download_url",
         "direct", "direct_url", "video", "video_url", "embed", "embed_url", "mirror", "mirror_url"
     )
 
-    /** Key JSON yang pasti bukan video (gambar, navigasi, dsb.). */
+    // spriteurl & sprite ditambahkan agar thumbnail preview .vtt tidak dianggap subtitle
     private val ignoreKeys = setOf(
         "poster", "posterurl", "thumbnail", "thumb", "image", "logo", "logourl", "cover",
-        "prevurl", "nexturl", "gridurl", "avatar", "banner", "ad_url", "adurl", "share_url"
+        "prevurl", "nexturl", "gridurl", "avatar", "banner", "ad_url", "adurl", "share_url",
+        "spriteurl", "sprite"
     )
 
     private val labelKeys = listOf("resolution", "quality", "label", "res", "size", "name", "title", "server", "host")
 
     private data class FoundUrl(val url: String, val label: String?, val isSubtitle: Boolean)
 
-    /** Telusuri seluruh pohon JSON dan kumpulkan semua URL video/subtitle, apa pun nama field-nya. */
     private fun harvestUrls(node: JsonNode?, parentLabel: String?, key: String?, out: MutableList<FoundUrl>) {
         if (node == null || node.isNull) return
         when {
@@ -413,7 +405,8 @@ class MirainimeProvider : MainAPI() {
                 if (!looksLikeUrl) return
                 val lower = v.lowercase().substringBefore("?")
                 if (lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png") ||
-                    lower.endsWith(".webp") || lower.endsWith(".gif") || lower.endsWith(".svg")
+                    lower.endsWith(".webp") || lower.endsWith(".gif") || lower.endsWith(".svg") ||
+                    lower.contains("sprite.vtt")
                 ) return
                 val isSub = lower.endsWith(".vtt") || lower.endsWith(".srt") || lower.endsWith(".ass") ||
                         k.contains("subtitle") || k.contains("caption")
@@ -444,7 +437,6 @@ class MirainimeProvider : MainAPI() {
 
         var foundLinks = false
         val addedUrls = mutableSetOf<String>()
-
         val cookieJar = mutableMapOf<String, String>()
 
         fun xsrfFromCookie(): String? =
@@ -457,7 +449,6 @@ class MirainimeProvider : MainAPI() {
         }
 
         suspend fun sPostJson(url: String, body: Map<String, Any?>, extra: Map<String, String>): NiceResponse {
-            // Hapus Content-Type manual agar NiceHttp yang menanganinya dengan parameter json
             val cleanHeaders = desktopHeaders + extra.filterKeys { !it.equals("Content-Type", true) }
             val res = app.post(url, headers = cleanHeaders, cookies = cookieJar.toMap(), json = body)
             cookieJar.putAll(res.cookies)
@@ -470,6 +461,7 @@ class MirainimeProvider : MainAPI() {
             val clean = url.lowercase().substringBefore("?")
             return clean.endsWith("/download") ||
                     clean.endsWith("/embed") ||
+                    clean.contains("sprite.vtt") ||
                     clean.contains("auctionr.org") ||
                     clean.contains("bauval.org") ||
                     (clean.contains("mirainime.com/anime/") && !clean.contains("/stream") && !clean.contains(".m3u8") && !clean.contains(".mp4")) ||
@@ -513,25 +505,22 @@ class MirainimeProvider : MainAPI() {
 
             val linkHeaders = mutableMapOf(
                 "User-Agent" to userAgent,
-                "Referer" to referer
+                "Referer" to "$mainUrl/",
+                "Origin" to mainUrl
             )
-            // Hanya kirim Origin & Cookie ke domain mirainime sendiri agar CDN pihak ketiga tidak 403
-            if (lowerUrl.contains("mirainime")) {
-                linkHeaders["Origin"] = mainUrl
-                if (cookieJar.isNotEmpty()) {
-                    linkHeaders["Cookie"] = cookieHeader()
-                }
+            if (lowerUrl.contains("mirainime") && cookieJar.isNotEmpty()) {
+                linkHeaders["Cookie"] = cookieHeader()
             }
 
             callback(
                 newExtractorLink(
                     "Mirainime",
-                    "Mirainime $label",
+                    label,
                     cleanUrl,
                     linkType
                 ) {
                     this.quality = qualityVal
-                    this.referer = referer
+                    this.referer = "$mainUrl/"
                     this.headers = linkHeaders
                 }
             )
@@ -570,7 +559,7 @@ class MirainimeProvider : MainAPI() {
             val cleanUrl = fixUrl(if (url.startsWith("//")) "https:$url" else url)
             if (cleanUrl.isBlank() || cleanUrl.contains("javascript:") || !cleanUrl.startsWith("http")) return
             if (addedUrls.contains(cleanUrl) || isHtmlWebpageUrl(cleanUrl)) return
-            val lbl = label?.ifBlank { null } ?: "Server"
+            val lbl = label?.ifBlank { null } ?: "Mirainime Server"
             val q = qualityFromLabel(lbl).takeIf { it != Qualities.Unknown.value }
                 ?: qualityFromLabel(cleanUrl)
 
@@ -584,11 +573,39 @@ class MirainimeProvider : MainAPI() {
             }
         }
 
+        /**
+         * Parser khusus untuk struktur JSON endpoint `/streams` (gdriveSources, hlsUrl, sources)
+         * + fallback ke harvestUrls jika strukturnya berbeda.
+         */
         suspend fun processJsonText(text: String, referer: String): Boolean {
             val before = foundLinks
             val trimmed = text.trim()
             if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return false
             val root = runCatching { jsonMapper.readTree(trimmed) }.getOrNull() ?: return false
+
+            // 1. GDrive Direct MP4 (720p, 480p, 360p) - selalu diprioritaskan karena full & lancar
+            root.get("gdriveSources")?.takeIf { it.isArray }?.forEach { node ->
+                val url = node.get("url")?.asText()?.trim()?.replace("\\/", "/") ?: return@forEach
+                val res = node.get("resolution")?.asText()?.ifBlank { null } ?: "Auto"
+                addDirectLink("Mirainime MP4 ($res)", qualityFromLabel(res), url, referer)
+            }
+
+            // 2. HLS Stream (.m3u8)
+            root.get("hlsUrl")?.asText()?.trim()?.replace("\\/", "/")?.takeIf { it.startsWith("http") }?.let { hls ->
+                addDirectLink("Mirainime HLS (Auto)", Qualities.Unknown.value, hls, referer)
+            }
+
+            // 3. Array sources (jika suatu saat terisi)
+            root.get("sources")?.takeIf { it.isArray }?.forEach { node ->
+                val url = (node.get("url") ?: node.get("file") ?: node.get("src"))
+                    ?.asText()?.trim()?.replace("\\/", "/") ?: return@forEach
+                val res = (node.get("resolution") ?: node.get("quality") ?: node.get("label"))
+                    ?.asText()?.ifBlank { null } ?: "Server"
+                val name = node.get("name")?.asText()?.ifBlank { null } ?: "Mirainime $res"
+                processUrl(url, name, referer)
+            }
+
+            // 4. Fallback recursive harvester untuk format JSON lain
             val found = mutableListOf<FoundUrl>()
             harvestUrls(root, null, null, found)
             for (f in found) {
@@ -626,7 +643,6 @@ class MirainimeProvider : MainAPI() {
                 realSlug = node.get("slug")?.asText()?.ifBlank { null } ?: realSlug
                 if (epId.isNullOrBlank()) epId = node.get("episodeId")?.asText()?.ifBlank { null }
 
-                // Coba ambil token dengan berbagai kemungkinan key (epNum atau epId)
                 val tokens = node.get("streamTokens")
                 val exp = tokens?.get("exp")?.asText()
                 val sigs = tokens?.get("sigs")
@@ -689,11 +705,6 @@ class MirainimeProvider : MainAPI() {
 
         extractPlayerOptionsJson(epDocHtml)?.let { processJsonText(it, epPageUrl) }
 
-        Regex("https?:\\\\?/\\\\?/[^\"'\\s<>]+?\\.(?:m3u8|mp4|mkv|webm)[^\"'\\s<>]*").findAll(epDocHtml).forEach {
-            val u = it.value.replace("\\/", "/")
-            if (!isHtmlWebpageUrl(u)) processUrl(u, null, epPageUrl)
-        }
-
         // ---------- 2. Buka gerbang iklan ----------
         suspend fun unlockGate(): Boolean {
             if (epId.isNullOrBlank()) return false
@@ -735,7 +746,6 @@ class MirainimeProvider : MainAPI() {
             unlockGate()
         }
 
-        // Reload halaman setelah gerbang terbuka
         try {
             val html = sGet(epPageUrl).text
             extractPlayerOptionsJson(html)?.let { json ->
@@ -749,7 +759,7 @@ class MirainimeProvider : MainAPI() {
         }
         refreshAjaxTokens()
 
-        // ---------- 3. Endpoint JSON stream ----------
+        // ---------- 3. Endpoint JSON stream (Selalu dijalankan agar semua server masuk) ----------
         val slugs = listOf(realSlug, urlSlug, "$urlSlug-sub-indo").distinct()
         val jsonEndpoints = buildList {
             slugs.forEach {
@@ -763,7 +773,7 @@ class MirainimeProvider : MainAPI() {
             }
         }.distinct()
 
-        suspend fun tryJsonEndpoint(url: String, retryGate: Boolean = true) {
+        suspend fun tryJsonEndpoint(url: String, retryGate: Boolean = true): Boolean {
             try {
                 refreshAjaxTokens()
                 val isEmbedEndpoint = url.contains("/embed/")
@@ -771,20 +781,23 @@ class MirainimeProvider : MainAPI() {
                 val headers = ajaxHeaders + mapOf("Referer" to ref)
                 val res = sGet(url, headers)
                 if ((res.code == 403 || res.code == 401) && retryGate && !isEmbedEndpoint) {
-                    if (unlockGate()) tryJsonEndpoint(url, retryGate = false)
-                    return
+                    if (unlockGate()) return tryJsonEndpoint(url, retryGate = false)
+                    return false
                 }
-                if (res.code < 400) processJsonText(res.text, ref)
+                if (res.code < 400) {
+                    return processJsonText(res.text, ref)
+                }
             } catch (_: Exception) {
             }
+            return false
         }
 
         for (endpoint in jsonEndpoints) {
-            tryJsonEndpoint(endpoint)
-            if (foundLinks) break
+            val gotStreamFromEndpoint = tryJsonEndpoint(endpoint)
+            if (gotStreamFromEndpoint) break
         }
 
-        // ---------- 4. Halaman embed ----------
+        // ---------- 4. Halaman embed (Fallback jika belum ada link) ----------
         if (!foundLinks) {
             val embedUrls = (listOfNotNull(embedUrlFromPage) + slugs.map { "$mainUrl/embed/$it/$epNum" }).distinct()
             for (embedUrl in embedUrls) {
@@ -829,7 +842,7 @@ class MirainimeProvider : MainAPI() {
             }
         }
 
-        // ---------- 5. Halaman download ----------
+        // ---------- 5. Halaman download (Fallback terakhir) ----------
         if (!foundLinks) {
             val downloadUrls = (listOfNotNull(downloadUrlFromPage) +
                     slugs.map { "$mainUrl/anime/$it/episode/$epNum/download" }).distinct()

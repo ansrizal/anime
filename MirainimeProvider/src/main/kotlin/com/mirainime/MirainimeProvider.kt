@@ -611,7 +611,7 @@ class MirainimeProvider : MainAPI() {
         var mirrorToken: String? = null
         var grantUrl = "$mainUrl/player/gate/ad"
         var passUntil = 0L
-        var clicksRequired = 4
+        var clicksRequired = 5
         var embedUrlFromPage: String? = null
         var downloadUrlFromPage: String? = null
 
@@ -635,7 +635,7 @@ class MirainimeProvider : MainAPI() {
                 passUntil = gate?.attr("data-pass-until")?.toLongOrNull() ?: 0L
                 clicksRequired = gate?.attr("data-ad-clicks-required")?.toIntOrNull()
                     ?: gate?.attr("data-ad-clicks")?.toIntOrNull()
-                    ?: 4
+                    ?: 5
 
                 embedUrlFromPage = Regex("\"embedUrl\"\\s*:\\s*\"([^\"]+)\"").find(html)
                     ?.groupValues?.get(1)?.replace("\\/", "/")

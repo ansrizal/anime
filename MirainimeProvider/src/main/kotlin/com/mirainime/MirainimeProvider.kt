@@ -578,6 +578,12 @@ class MirainimeProvider : MainAPI() {
             val cleanUrl = fixUrl(if (url.startsWith("//")) "https:$url" else url)
             if (cleanUrl.isBlank() || cleanUrl.contains("javascript:") || !cleanUrl.startsWith("http")) return
             if (addedUrls.contains(cleanUrl) || isHtmlWebpageUrl(cleanUrl)) return
+            // File OP/ED (lagu pembuka/penutup ~1:30) BUKAN video episode. Jangan dihitung sebagai link,
+            // kalau tidak foundLinks=true dan semua endpoint stream asli dilewati.
+            if (cleanUrl.contains("/themes/", true)) {
+                dbg("skip theme (OP/ED): $cleanUrl")
+                return
+            }
             val lbl = label?.ifBlank { null } ?: "Server"
             val q = qualityFromLabel(lbl).takeIf { it != Qualities.Unknown.value }
                 ?: qualityFromLabel(cleanUrl)

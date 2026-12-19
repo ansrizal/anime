@@ -10,6 +10,8 @@ import com.lagradost.nicehttp.NiceResponse
 import org.jsoup.nodes.Element
 import java.net.URLDecoder
 import java.net.URLEncoder
+import android.util.Log
+import android.webkit.CookieManager
 
 class MirainimeProvider : MainAPI() {
     override var mainUrl = "https://mirainime.com"
@@ -447,6 +449,7 @@ class MirainimeProvider : MainAPI() {
 
         var foundLinks = false
         val addedUrls = mutableSetOf<String>()
+        fun dbg(msg: String) { Log.d("MirainimeProvider", msg) }
 
         // ---------- Sesi cookie ----------
         // Gerbang "tonton iklan" disimpan di SESSION Laravel (cookie laravel_session / XSRF-TOKEN).
@@ -464,7 +467,7 @@ class MirainimeProvider : MainAPI() {
         }
 
         suspend fun sPostJson(url: String, body: Map<String, Any?>, extra: Map<String, String>): NiceResponse {
-            val res = app.post(url, headers = desktopHeaders + extra, cookies = cookieJar.toMap(), json = body)
+            val res = app.post(url, headers = desktopHeaders + extra, cookies = cookieJar.toMap(), json = body, interceptor = turnstileInterceptor)
             cookieJar.putAll(res.cookies)
             return res
         }
@@ -510,16 +513,22 @@ class MirainimeProvider : MainAPI() {
             if (isHtmlWebpageUrl(cleanUrl)) return
             if (!addedUrls.add(cleanUrl)) return
 
-            val linkType = if (cleanUrl.contains(".m3u8")) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+            val linkType = if (cleanUrl.contains(".m3u8", true) || label.contains("hls", true)) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
             val linkHeaders = mutableMapOf(
                 "User-Agent" to userAgent,
                 "Referer" to referer,
                 "Origin" to mainUrl
             )
             // Video yang di-host di domain Mirainime sendiri bisa ikut memeriksa session/pass.
-            if (cleanUrl.contains("mirainime") && cookieJar.isNotEmpty()) {
-                linkHeaders["Cookie"] = cookieHeader()
+            if (cleanUrl.contains("mirainime")) {
+                val webCookie = runCatching {
+                    val cm = CookieManager.getInstance()
+                    cm.getCookie(cleanUrl)?.ifBlank { null } ?: cm.getCookie(mainUrl)?.ifBlank { null }
+                }.getOrNull()
+                val cookie = webCookie ?: cookieHeader().ifBlank { null }
+                if (cookie != null) linkHeaders["Cookie"] = cookie
             }
+            dbg("link: $label -> $cleanUrl")
             callback(
                 newExtractorLink(
                     "Mirainime",
@@ -699,6 +708,7 @@ class MirainimeProvider : MainAPI() {
                         ),
                         ajaxHeaders + mapOf("Content-Type" to "application/json")
                     )
+                    dbg("gate ${res.code}: ${res.text.take(200)}")
                     if (res.code >= 400 && res.code != 422) break
                     val tree = runCatching { jsonMapper.readTree(res.text) }.getOrNull() ?: break
                     val ok = tree.get("ok")?.asBoolean() == true
@@ -769,6 +779,7 @@ class MirainimeProvider : MainAPI() {
                 val headers = ajaxHeaders + mapOf("Referer" to ref)
                 val res = app.get(url, headers = headers, interceptor = turnstileInterceptor, cookies = cookieJar.toMap())
                 cookieJar.putAll(res.cookies)
+                dbg("GET ${res.code} $url")
                 if ((res.code == 403 || res.code == 401) && retryGate && !isEmbedEndpoint) {
                     if (unlockGate()) tryJsonEndpoint(url, retryGate = false)
                     return

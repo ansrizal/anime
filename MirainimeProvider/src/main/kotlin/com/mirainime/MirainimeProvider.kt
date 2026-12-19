@@ -580,7 +580,10 @@ class MirainimeProvider : MainAPI() {
             if (addedUrls.contains(cleanUrl) || isHtmlWebpageUrl(cleanUrl)) return
             // File OP/ED (lagu pembuka/penutup ~1:30) BUKAN video episode. Jangan dihitung sebagai link,
             // kalau tidak foundLinks=true dan semua endpoint stream asli dilewati.
-            if (cleanUrl.contains("/themes/", true)) {
+            if (cleanUrl.contains("/themes/", true) ||
+                cleanUrl.contains("animethemes.moe", true) ||
+                Regex("-(OP|ED)\\d+[a-z]*\\.(webm|mp4)", RegexOption.IGNORE_CASE).containsMatchIn(cleanUrl)
+            ) {
                 dbg("skip theme (OP/ED): $cleanUrl")
                 return
             }

@@ -3,14 +3,22 @@ package com.mirainime
 import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Handler
+import android.os.Message
 import android.os.Looper
 import android.util.Log
+import android.view.View
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import okhttp3.Interceptor
 import okhttp3.Request
 import okhttp3.Response
+import java.io.ByteArrayInputStream
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -40,12 +48,20 @@ class TurnstileInterceptor(
 
         private val GATE_JS = """
             (function() {
-                if (document.title && document.title.indexOf('Just a moment') !== -1) return 'challenge';
-                var gate = document.getElementById('player-gate');
-                if (!gate || gate.classList.contains('hidden')) return 'hidden';
-                var adBtn = gate.querySelector('[data-gate-ad]');
-                if (adBtn && !adBtn.disabled) { adBtn.click(); }
-                return 'waiting';
+                try {
+                    if (document.title && document.title.indexOf('Just a moment') !== -1) return 'challenge';
+                    var gate = document.getElementById('player-gate');
+                    if (!gate || gate.classList.contains('hidden')) return 'hidden';
+                    var adBtn = gate.querySelector('[data-gate-ad]');
+                    var st = gate.querySelector('[data-gate-status]');
+                    var ts = document.querySelector('iframe[src*="challenges.cloudflare.com"]') ? 'iframe'
+                           : (document.querySelector('.cf-turnstile') ? 'div' : 'none');
+                    var info = 'waiting|btn=' + (adBtn ? (adBtn.disabled ? 'disabled' : 'enabled') : 'none')
+                        + '|status=' + (st ? (st.textContent || '').trim().substring(0, 80) : '')
+                        + '|turnstile=' + ts + '|vis=' + document.visibilityState;
+                    if (adBtn && !adBtn.disabled) { adBtn.click(); }
+                    return info;
+                } catch (e) { return 'error|' + e; }
             })();
         """.trimIndent()
     }
@@ -142,6 +158,7 @@ class TurnstileInterceptor(
     ): Boolean {
         val handler = Handler(Looper.getMainLooper())
         val webViewRef = AtomicReference<WebView?>(null)
+        val popups = CopyOnWriteArrayList<WebView>()
         val pageLoaded = AtomicBoolean(false)
         val gateState = AtomicReference("")
 
@@ -156,15 +173,61 @@ class TurnstileInterceptor(
                     databaseEnabled = true
                     loadWithOverviewMode = true
                     useWideViewPort = true
+                    javaScriptCanOpenWindowsAutomatically = true
+                    setSupportMultipleWindows(true)
                     userAgentString = userAgent
+                }
+                wv.webChromeClient = object : WebChromeClient() {
+                    override fun onConsoleMessage(m: ConsoleMessage): Boolean {
+                        Log.d(TAG, "console: ${m.message()} (${m.sourceId().substringAfterLast('/')}:${m.lineNumber()})")
+                        return true
+                    }
+
+                    // Tombol iklan biasanya memanggil window.open(); jika diblokir, situs tidak menghitung klik.
+                    // Beri jendela kosong (tanpa memuat iklan) supaya window.open() "berhasil".
+                    override fun onCreateWindow(
+                        view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?
+                    ): Boolean {
+                        val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                        val popup = WebView(context)
+                        popup.settings.javaScriptEnabled = true
+                        popup.webViewClient = object : WebViewClient() {
+                            override fun shouldInterceptRequest(
+                                v: WebView?, r: WebResourceRequest?
+                            ): WebResourceResponse =
+                                WebResourceResponse("text/html", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                        }
+                        popups.add(popup)
+                        Log.d(TAG, "window.open() ditangkap (popup iklan diblokir)")
+                        transport.webView = popup
+                        resultMsg.sendToTarget()
+                        return true
+                    }
                 }
                 wv.webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
                         cm.flush()
                         pageLoaded.set(true)
+                        Log.d(TAG, "onPageFinished: $url")
+                    }
+
+                    override fun onReceivedHttpError(
+                        view: WebView?, request: WebResourceRequest?, errorResponse: WebResourceResponse?
+                    ) {
+                        if (request?.isForMainFrame == true) {
+                            Log.d(TAG, "main frame HTTP ${errorResponse?.statusCode} ${request.url}")
+                        }
                     }
                 }
+                // Beri ukuran & status "resumed" agar Turnstile/JS situs menganggap halaman terlihat.
+                wv.measure(
+                    View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY)
+                )
+                wv.layout(0, 0, 1080, 1920)
+                wv.onResume()
+                wv.resumeTimers()
                 wv.loadUrl(loadUrl)
             } catch (t: Throwable) {
                 Log.e(TAG, "Gagal membuat WebView", t)
@@ -173,6 +236,7 @@ class TurnstileInterceptor(
 
         val start = System.currentTimeMillis()
         var hiddenStreak = 0
+        var lastLogged = ""
         var ok = false
 
         while (System.currentTimeMillis() - start < SOLVE_TIMEOUT_MS) {
@@ -187,14 +251,19 @@ class TurnstileInterceptor(
             }
             cm.flush()
 
+            val raw = gateState.get()
+            if (raw != lastLogged) {
+                lastLogged = raw
+                Log.d(TAG, "gate state: $raw")
+            }
+            val key = raw.substringBefore('|')
+
             val cookies = cm.getCookie(domainUrl) ?: ""
             val elapsed = System.currentTimeMillis() - start
             val hasClearance = cookies.contains("cf_clearance")
             val noCfFallback = elapsed >= NO_CF_FALLBACK_MS
 
-            // Gerbang dianggap terbuka bila terlihat 'hidden' dua kali berturut-turut
-            // (bukan halaman tantangan Cloudflare) dan clearance sudah ada.
-            if (pageLoaded.get() && gateState.get() == "hidden") hiddenStreak++ else hiddenStreak = 0
+            if (pageLoaded.get() && key == "hidden") hiddenStreak++ else hiddenStreak = 0
             if (hiddenStreak >= 2 && (hasClearance || noCfFallback)) {
                 ok = true
                 break
@@ -206,6 +275,8 @@ class TurnstileInterceptor(
                 stopLoading()
                 destroy()
             }
+            popups.forEach { runCatching { it.destroy() } }
+            popups.clear()
         }
         cm.flush()
         return ok

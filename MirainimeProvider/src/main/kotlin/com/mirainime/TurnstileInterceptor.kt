@@ -1,128 +1,203 @@
 package com.mirainime
 
 import android.annotation.SuppressLint
-import android.net.http.SslError
+import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.webkit.CookieManager
-import android.webkit.SslErrorHandler
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import okhttp3.Interceptor
+import okhttp3.Request
 import okhttp3.Response
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
-class TurnstileInterceptor(private val targetCookie: String = "cf_clearance") : Interceptor {
+/**
+ * Interceptor yang membuat OkHttp dan WebView memakai SATU sesi cookie yang sama
+ * (CookieManager Android). Ini penting karena:
+ *  - cf_clearance diterbitkan untuk WebView,
+ *  - izin "gerbang iklan" disimpan di sesi server (cookie mirainime-session),
+ *  - stream hanya dilayani kalau request memakai sesi yang sudah diberi izin.
+ */
+class TurnstileInterceptor(
+    @Suppress("unused") private val sessionCookie: String = "mirainime-session"
+) : Interceptor {
 
-    @SuppressLint("SetJavaScriptEnabled", "WebViewClientOnReceivedSslError")
+    companion object {
+        private const val TAG = "MirainimeTurnstile"
+        private const val SOLVE_TIMEOUT_MS = 25_000L
+        private const val NO_CF_FALLBACK_MS = 12_000L
+        private const val RESOLVE_COOLDOWN_MS = 60_000L
+        private const val DEFAULT_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+
+        // Hanya satu WebView penyelesai tantangan pada satu waktu.
+        private val solveLock = Any()
+        private val lastSolved = ConcurrentHashMap<String, Long>()
+
+        private val GATE_JS = """
+            (function() {
+                if (document.title && document.title.indexOf('Just a moment') !== -1) return 'challenge';
+                var gate = document.getElementById('player-gate');
+                if (!gate || gate.classList.contains('hidden')) return 'hidden';
+                var adBtn = gate.querySelector('[data-gate-ad]');
+                if (adBtn && !adBtn.disabled) { adBtn.click(); }
+                return 'waiting';
+            })();
+        """.trimIndent()
+    }
+
     override fun intercept(chain: Interceptor.Chain): Response {
-        val originalRequest = chain.request()
-        val url = originalRequest.url.toString()
-        val domainUrl = "${originalRequest.url.scheme}://${originalRequest.url.host}"
-        val cookieManager = CookieManager.getInstance()
+        val original = chain.request()
+        val domainUrl = "${original.url.scheme}://${original.url.host}"
 
-        cookieManager.setAcceptCookie(true)
-
-        val existingCookies = cookieManager.getCookie(domainUrl) ?: ""
-
-        if (existingCookies.contains("cf_clearance") || existingCookies.contains("__cf_bm") || existingCookies.contains("mirainime-session")) {
-            val response = chain.proceed(
-                originalRequest.newBuilder()
-                    .header("Cookie", existingCookies)
-                    .build(),
-            )
-            if (response.code != 403 && response.code != 503 && response.code != 401) {
-                return response
-            }
-            response.close()
-        }
-
-        @Suppress("PrivateApi")
-        val context = (try {
-            Class.forName("android.app.ActivityThread")
-                .getMethod("currentApplication")
-                .invoke(null) as? android.content.Context
+        val cm = try {
+            CookieManager.getInstance().also { it.setAcceptCookie(true) }
         } catch (_: Throwable) {
-            null
-        }) ?: return chain.proceed(originalRequest)
-
-        val handler = Handler(Looper.getMainLooper())
-        val userAgentRef = AtomicReference(
-            originalRequest.header("User-Agent")
-                ?: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
-        )
-        val webViewRef = AtomicReference<WebView?>(null)
-
-        val loadUrl = if (url.contains("/json") || url.contains("/streams") || url.contains("/download")) {
-            url.substringBefore("/json").substringBefore("/streams").substringBefore("/download")
-        } else {
-            url
+            return chain.proceed(original)
         }
+
+        // POST dan lainnya: cukup sinkronkan cookie, tidak perlu WebView.
+        if (original.method != "GET") return proceedSynced(chain, original, cm, domainUrl)
+
+        val first = proceedSynced(chain, original, cm, domainUrl)
+        if (first.code != 401 && first.code != 403 && first.code != 503) return first
+
+        val loadUrl = pageToLoad(original.url.toString())
+        val now = System.currentTimeMillis()
+        if (now - (lastSolved[loadUrl] ?: 0L) < RESOLVE_COOLDOWN_MS) return first
+
+        val context = appContext() ?: return first
+        first.close()
+
+        val ua = original.header("User-Agent") ?: DEFAULT_UA
+        val ok = synchronized(solveLock) {
+            solveInWebView(context, cm, domainUrl, loadUrl, ua)
+        }
+        lastSolved[loadUrl] = System.currentTimeMillis()
+        Log.d(TAG, "WebView solve ok=$ok untuk $loadUrl")
+
+        return proceedSynced(
+            chain,
+            original.newBuilder().header("User-Agent", ua).build(),
+            cm,
+            domainUrl
+        )
+    }
+
+    // ------------------------------------------------------------------
+
+    private fun proceedSynced(
+        chain: Interceptor.Chain,
+        req: Request,
+        cm: CookieManager,
+        domainUrl: String
+    ): Response {
+        val merged = mergeCookies(req.header("Cookie"), cm.getCookie(domainUrl))
+        val builder = req.newBuilder()
+        if (merged != null) builder.header("Cookie", merged)
+        val resp = chain.proceed(builder.build())
+        // Simpan Set-Cookie ke CookieManager agar WebView & OkHttp tetap satu sesi.
+        resp.headers("Set-Cookie").forEach { runCatching { cm.setCookie(domainUrl, it) } }
+        return resp
+    }
+
+    /** Cookie dari CookieManager (paling baru) menimpa cookie yang dikirim request. */
+    private fun mergeCookies(requestCookie: String?, webCookie: String?): String? {
+        val map = LinkedHashMap<String, String>()
+        fun parse(raw: String?) {
+            raw?.split(";")?.forEach { part ->
+                val i = part.indexOf('=')
+                if (i > 0) map[part.substring(0, i).trim()] = part.substring(i + 1).trim()
+            }
+        }
+        parse(requestCookie)
+        parse(webCookie)
+        return if (map.isEmpty()) null else map.entries.joinToString("; ") { "${it.key}=${it.value}" }
+    }
+
+    private fun pageToLoad(url: String): String =
+        if (url.contains("/json") || url.contains("/streams") || url.contains("/download")) {
+            url.substringBefore("/json").substringBefore("/streams").substringBefore("/download")
+        } else url
+
+    private fun appContext(): Context? = try {
+        Class.forName("android.app.ActivityThread")
+            .getMethod("currentApplication")
+            .invoke(null) as? Context
+    } catch (_: Throwable) {
+        null
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun solveInWebView(
+        context: Context,
+        cm: CookieManager,
+        domainUrl: String,
+        loadUrl: String,
+        userAgent: String
+    ): Boolean {
+        val handler = Handler(Looper.getMainLooper())
+        val webViewRef = AtomicReference<WebView?>(null)
+        val pageLoaded = AtomicBoolean(false)
+        val gateState = AtomicReference("")
 
         handler.post {
-            val wv = WebView(context)
-            webViewRef.set(wv)
-            cookieManager.setAcceptThirdPartyCookies(wv, true)
-
-            wv.settings.apply {
-                javaScriptEnabled = true
-                domStorageEnabled = true
-                databaseEnabled = true
-                loadWithOverviewMode = true
-                useWideViewPort = true
-                userAgentString = userAgentRef.get()
-            }
-
-            wv.webViewClient = object : WebViewClient() {
-                @SuppressLint("WebViewClientOnReceivedSslError")
-                override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
-                    handler?.proceed()
+            try {
+                val wv = WebView(context)
+                webViewRef.set(wv)
+                cm.setAcceptThirdPartyCookies(wv, true)
+                wv.settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    databaseEnabled = true
+                    loadWithOverviewMode = true
+                    useWideViewPort = true
+                    userAgentString = userAgent
                 }
-
-                override fun onPageFinished(view: WebView?, url: String?) {
-                    super.onPageFinished(view, url)
-                    cookieManager.flush()
-                    // Auto-click player-gate ad button to trigger Turnstile verification on episode pages
-                    view?.evaluateJavascript(
-                        """
-                        (function() {
-                            var gate = document.getElementById('player-gate');
-                            if (!gate || gate.classList.contains('hidden')) return;
-                            var adBtn = gate.querySelector('[data-gate-ad]');
-                            if (adBtn && !adBtn.disabled) {
-                                adBtn.click();
-                            }
-                        })();
-                        """.trimIndent(), null
-                    )
+                wv.webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        super.onPageFinished(view, url)
+                        cm.flush()
+                        pageLoaded.set(true)
+                    }
                 }
+                wv.loadUrl(loadUrl)
+            } catch (t: Throwable) {
+                Log.e(TAG, "Gagal membuat WebView", t)
             }
-            wv.loadUrl(loadUrl)
         }
 
-        repeat(20) { // Poll up to 10 seconds (20 * 500ms)
+        val start = System.currentTimeMillis()
+        var hiddenStreak = 0
+        var ok = false
+
+        while (System.currentTimeMillis() - start < SOLVE_TIMEOUT_MS) {
             Thread.sleep(500)
-            handler.post {
-                webViewRef.get()?.evaluateJavascript(
-                    """
-                    (function() {
-                        var gate = document.getElementById('player-gate');
-                        if (!gate || gate.classList.contains('hidden')) return 'hidden';
-                        var adBtn = gate.querySelector('[data-gate-ad]');
-                        var statusEl = gate.querySelector('[data-gate-status]');
-                        var statusText = statusEl ? statusEl.textContent : '';
-                        if (adBtn && !adBtn.disabled) {
-                            adBtn.click();
-                        }
-                        return 'waiting';
-                    })();
-                    """.trimIndent(), null
-                )
+
+            if (pageLoaded.get()) {
+                handler.post {
+                    webViewRef.get()?.evaluateJavascript(GATE_JS) { r ->
+                        gateState.set(r?.trim('"') ?: "")
+                    }
+                }
             }
-            cookieManager.flush()
-            val cookies = cookieManager.getCookie(domainUrl) ?: ""
-            if (cookies.contains("cf_clearance") || cookies.contains("__cf_bm")) {
-                return@repeat
+            cm.flush()
+
+            val cookies = cm.getCookie(domainUrl) ?: ""
+            val elapsed = System.currentTimeMillis() - start
+            val hasClearance = cookies.contains("cf_clearance")
+            val noCfFallback = elapsed >= NO_CF_FALLBACK_MS
+
+            // Gerbang dianggap terbuka bila terlihat 'hidden' dua kali berturut-turut
+            // (bukan halaman tantangan Cloudflare) dan clearance sudah ada.
+            if (pageLoaded.get() && gateState.get() == "hidden") hiddenStreak++ else hiddenStreak = 0
+            if (hiddenStreak >= 2 && (hasClearance || noCfFallback)) {
+                ok = true
+                break
             }
         }
 
@@ -132,17 +207,7 @@ class TurnstileInterceptor(private val targetCookie: String = "cf_clearance") : 
                 destroy()
             }
         }
-
-        val finalCookies = cookieManager.getCookie(domainUrl) ?: ""
-        return chain.proceed(
-            originalRequest.newBuilder()
-                .apply {
-                    if (finalCookies.isNotBlank()) {
-                        header("Cookie", finalCookies)
-                    }
-                }
-                .header("User-Agent", userAgentRef.get())
-                .build()
-        )
+        cm.flush()
+        return ok
     }
 }

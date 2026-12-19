@@ -1,19 +1,24 @@
 package com.mirainime
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
 import android.os.Handler
 import android.os.Message
 import android.os.Looper
 import android.util.Log
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import okhttp3.Interceptor
 import okhttp3.Request
 import okhttp3.Response
@@ -36,7 +41,8 @@ class TurnstileInterceptor(
 
     companion object {
         private const val TAG = "MirainimeTurnstile"
-        private const val SOLVE_TIMEOUT_MS = 25_000L
+        private const val SOLVE_TIMEOUT_MS = 90_000L
+        private const val HIDDEN_PHASE_MS = 15_000L
         private const val NO_CF_FALLBACK_MS = 12_000L
         private const val RESOLVE_COOLDOWN_MS = 60_000L
         private const val DEFAULT_UA =
@@ -148,19 +154,68 @@ class TurnstileInterceptor(
         null
     }
 
+    /** Activity CloudStream yang sedang tampil (lewat refleksi agar tidak bergantung versi). */
+    private fun findActivity(): Activity? = try {
+        val cls = Class.forName("com.lagradost.cloudstream3.CommonActivity")
+        val instance = cls.getField("INSTANCE").get(null)
+        cls.getMethod("getActivity").invoke(instance) as? Activity
+    } catch (_: Throwable) {
+        null
+    }
+
+    /** Tampilkan WebView di dialog supaya pengguna bisa menyelesaikan captcha secara manual. */
+    private fun showCaptchaDialog(
+        activity: Activity,
+        handler: Handler,
+        webViewRef: AtomicReference<WebView?>,
+        dialogRef: AtomicReference<AlertDialog?>,
+        cancelled: AtomicBoolean
+    ) {
+        handler.post {
+            try {
+                val wv = webViewRef.get() ?: return@post
+                val container = FrameLayout(activity)
+                val h = (activity.resources.displayMetrics.heightPixels * 0.6f).toInt()
+                container.addView(
+                    wv,
+                    FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, h)
+                )
+                val dlg = AlertDialog.Builder(activity)
+                    .setTitle("Selesaikan captcha untuk memutar video")
+                    .setView(container)
+                    .setCancelable(true)
+                    .setOnCancelListener { cancelled.set(true) }
+                    .create()
+                dlg.show()
+                dialogRef.set(dlg)
+                Log.d(TAG, "Dialog captcha ditampilkan")
+            } catch (t: Throwable) {
+                Log.e(TAG, "Gagal menampilkan dialog captcha", t)
+            }
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun solveInWebView(
         context: Context,
         cm: CookieManager,
         domainUrl: String,
         loadUrl: String,
-        userAgent: String
+        fallbackUa: String
     ): Boolean {
         val handler = Handler(Looper.getMainLooper())
         val webViewRef = AtomicReference<WebView?>(null)
+        val dialogRef = AtomicReference<AlertDialog?>(null)
         val popups = CopyOnWriteArrayList<WebView>()
         val pageLoaded = AtomicBoolean(false)
+        val cancelled = AtomicBoolean(false)
         val gateState = AtomicReference("")
+
+        // Pakai UA asli WebView Android (tanpa penanda "; wv"). UA "Windows" yang dipalsukan tidak
+        // cocok dengan lingkungan JS (platform/layar sentuh) sehingga Turnstile menolak/menggantung.
+        val webUa = runCatching { WebSettings.getDefaultUserAgent(context).replace("; wv", "") }
+            .getOrDefault(fallbackUa)
+        Log.d(TAG, "WebView UA: $webUa")
 
         handler.post {
             try {
@@ -175,16 +230,15 @@ class TurnstileInterceptor(
                     useWideViewPort = true
                     javaScriptCanOpenWindowsAutomatically = true
                     setSupportMultipleWindows(true)
-                    userAgentString = userAgent
+                    userAgentString = webUa
                 }
                 wv.webChromeClient = object : WebChromeClient() {
                     override fun onConsoleMessage(m: ConsoleMessage): Boolean {
-                        Log.d(TAG, "console: ${m.message()} (${m.sourceId().substringAfterLast('/')}:${m.lineNumber()})")
+                        val msg = m.message()
+                        if (!msg.startsWith("%c")) Log.d(TAG, "console: $msg")
                         return true
                     }
 
-                    // Tombol iklan biasanya memanggil window.open(); jika diblokir, situs tidak menghitung klik.
-                    // Beri jendela kosong (tanpa memuat iklan) supaya window.open() "berhasil".
                     override fun onCreateWindow(
                         view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?
                     ): Boolean {
@@ -220,7 +274,6 @@ class TurnstileInterceptor(
                         }
                     }
                 }
-                // Beri ukuran & status "resumed" agar Turnstile/JS situs menganggap halaman terlihat.
                 wv.measure(
                     View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY)
@@ -235,12 +288,18 @@ class TurnstileInterceptor(
         }
 
         val start = System.currentTimeMillis()
+        var limitMs = SOLVE_TIMEOUT_MS
+        var dialogShown = false
         var hiddenStreak = 0
         var lastLogged = ""
         var ok = false
 
-        while (System.currentTimeMillis() - start < SOLVE_TIMEOUT_MS) {
+        while (System.currentTimeMillis() - start < limitMs) {
             Thread.sleep(500)
+            if (cancelled.get()) {
+                Log.d(TAG, "Dialog captcha dibatalkan pengguna")
+                break
+            }
 
             if (pageLoaded.get()) {
                 handler.post {
@@ -268,10 +327,24 @@ class TurnstileInterceptor(
                 ok = true
                 break
             }
+
+            // Captcha tidak selesai sendiri -> minta pengguna menyelesaikannya.
+            if (!dialogShown && elapsed >= HIDDEN_PHASE_MS) {
+                dialogShown = true
+                val activity = findActivity()
+                if (activity == null) {
+                    Log.d(TAG, "Activity tidak ditemukan; dialog captcha tidak bisa ditampilkan")
+                    limitMs = HIDDEN_PHASE_MS + 15_000L
+                } else {
+                    showCaptchaDialog(activity, handler, webViewRef, dialogRef, cancelled)
+                }
+            }
         }
 
         handler.post {
+            dialogRef.getAndSet(null)?.let { runCatching { it.dismiss() } }
             webViewRef.getAndSet(null)?.apply {
+                (parent as? ViewGroup)?.removeView(this)
                 stopLoading()
                 destroy()
             }

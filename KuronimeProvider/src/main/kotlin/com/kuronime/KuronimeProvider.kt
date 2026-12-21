@@ -731,11 +731,11 @@ class KuronimeProvider : MainAPI() {
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         val slug = data.trimEnd('/').substringAfterLast('/')
-        val doc = app.get(data).document
-        val props = pageData(doc)?.props
+        val doc = runCatching { app.get(data).document }.getOrNull()
+        val props = doc?.let { pageData(it)?.props }
         val serverList = props?.episode?.servers ?: props?.servers
 
-        val session = getCsrfSession(data) ?: return false
+        val session = getCsrfSession(data)
 
         val headers = mapOf(
             "Referer" to "$mainUrl/",
@@ -744,57 +744,78 @@ class KuronimeProvider : MainAPI() {
         )
 
         val defaultServers = listOf(
+            // Blogger
             ServerItem(kind = "embed", host = "blogger", label = "1080p"),
+            ServerItem(kind = "embed", host = "blogger", label = "720p"),
+            ServerItem(kind = "embed", host = "blogger", label = "480p"),
+            ServerItem(kind = "embed", host = "blogger", label = "360p"),
+            // Nova
             ServerItem(kind = "embed", host = "nova", label = "1080p"),
             ServerItem(kind = "embed", host = "nova", label = "720p"),
             ServerItem(kind = "embed", host = "nova", label = "480p"),
+            // Mp4Upload
             ServerItem(kind = "embed", host = "mp4upload", label = "1080p"),
-            ServerItem(kind = "embed", host = "pixeldrain", label = "1080p"),
+            ServerItem(kind = "embed", host = "mp4upload", label = "720p"),
+            ServerItem(kind = "embed", host = "mp4upload", label = "480p"),
+            ServerItem(kind = "embed", host = "mp4upload", label = "360p"),
+            // Doodstream
             ServerItem(kind = "embed", host = "doodstream", label = "1080p"),
+            ServerItem(kind = "embed", host = "doodstream", label = "720p"),
+            ServerItem(kind = "embed", host = "doodstream", label = "480p"),
+            ServerItem(kind = "embed", host = "doodstream", label = "360p"),
+            // Pixeldrain
+            ServerItem(kind = "embed", host = "pixeldrain", label = "1080p"),
+            ServerItem(kind = "embed", host = "pixeldrain", label = "720p"),
+            ServerItem(kind = "embed", host = "pixeldrain", label = "480p"),
+            // FileLions
             ServerItem(kind = "embed", host = "filelions", label = "1080p"),
+            ServerItem(kind = "embed", host = "filelions", label = "720p"),
+            ServerItem(kind = "embed", host = "filelions", label = "480p"),
+            // StreamWish
             ServerItem(kind = "embed", host = "streamwish", label = "1080p"),
+            ServerItem(kind = "embed", host = "streamwish", label = "720p"),
+            ServerItem(kind = "embed", host = "streamwish", label = "480p"),
         )
 
-        val serversToFetch = if (!serverList.isNullOrEmpty()) {
-            serverList
-        } else {
-            defaultServers
-        }
+        val serversToFetch = (serverList.orEmpty() + defaultServers)
+            .distinctBy { "${it.host?.lowercase()}_${it.label?.lowercase()}" }
 
         coroutineScope {
             // 1. Primary Master Stream (KuroPlayer)
             launch {
-                val streamUrl = fetchKuroApi(slug, "stream", emptyMap(), data, session)
-                if (!streamUrl.isNullOrBlank()) {
-                    if (streamUrl.contains(".m3u8")) {
-                        callback(
-                            newExtractorLink(
-                                "Kuronime (Auto)",
-                                "$name Auto",
-                                streamUrl,
-                                ExtractorLinkType.M3U8
-                            ) {
-                                this.referer = "$mainUrl/"
-                                this.headers = headers
-                            }
-                        )
-                        try {
-                            M3u8Helper.generateM3u8(name, streamUrl, "$mainUrl/", headers = headers).forEach { link ->
-                                callback(
-                                    ExtractorLink(
-                                        source = link.source,
-                                        name = "Kuronime ${link.name}",
-                                        url = link.url,
-                                        referer = "$mainUrl/",
-                                        quality = link.quality,
-                                        type = ExtractorLinkType.M3U8,
-                                        headers = headers
+                if (session != null) {
+                    val streamUrl = fetchKuroApi(slug, "stream", emptyMap(), data, session)
+                    if (!streamUrl.isNullOrBlank()) {
+                        if (streamUrl.contains(".m3u8")) {
+                            callback(
+                                newExtractorLink(
+                                    "Kuronime (Auto)",
+                                    "$name Auto",
+                                    streamUrl,
+                                    ExtractorLinkType.M3U8
+                                ) {
+                                    this.referer = "$mainUrl/"
+                                    this.headers = headers
+                                }
+                            )
+                            try {
+                                M3u8Helper.generateM3u8(name, streamUrl, "$mainUrl/", headers = headers).forEach { link ->
+                                    callback(
+                                        ExtractorLink(
+                                            source = link.source,
+                                            name = "Kuronime ${link.name}",
+                                            url = link.url,
+                                            referer = "$mainUrl/",
+                                            quality = link.quality,
+                                            type = ExtractorLinkType.M3U8,
+                                            headers = headers
+                                        )
                                     )
-                                )
-                            }
-                        } catch (_: Exception) {}
-                    } else {
-                        loadExtractor(streamUrl, "$mainUrl/", subtitleCallback, callback)
+                                }
+                            } catch (_: Exception) {}
+                        } else {
+                            loadExtractor(streamUrl, "$mainUrl/", subtitleCallback, callback)
+                        }
                     }
                 }
             }
@@ -802,27 +823,29 @@ class KuronimeProvider : MainAPI() {
             // 2. Mirror servers (Blogger, Nova, Mp4Upload, Pixeldrain, Doodstream, etc.)
             for (server in serversToFetch) {
                 val host = server.host?.lowercase() ?: continue
+                val label = server.label ?: "1080p"
                 launch {
+                    val currentSession = session ?: getCsrfSession(data) ?: return@launch
                     val mirrorUrl = fetchKuroApi(
                         slug,
                         "mirror",
                         mapOf(
                             "kind" to (server.kind ?: "embed"),
                             "host" to host,
-                            "label" to (server.label ?: "Auto")
+                            "label" to label
                         ),
                         data,
-                        session
+                        currentSession
                     )
                     if (!mirrorUrl.isNullOrBlank()) {
                         val displayName = host.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
-                        val serverName = "$displayName ${server.label ?: ""}".trim()
-                        val targetQuality = getQualityFromName(server.label) ?: Qualities.Unknown.value
+                        val serverName = "$displayName $label".trim()
+                        val targetQuality = getQualityFromName(label) ?: Qualities.Unknown.value
 
                         when {
                             // Blogger / Google Drive
                             mirrorUrl.contains("blogger.com") || mirrorUrl.contains("/api/rs/blogger") || mirrorUrl.contains("blogspot.com") || mirrorUrl.contains("googlevideo.com") -> {
-                                extractBloggerStream(mirrorUrl, server.label, displayName, callback)
+                                extractBloggerStream(mirrorUrl, label, displayName, callback)
                             }
                             // Nova direct MP4 files
                             mirrorUrl.contains("nova.storage") || mirrorUrl.contains("/api/filesystem/") -> {
@@ -989,11 +1012,13 @@ class KuronimeProvider : MainAPI() {
     }
 
     private suspend fun getCsrfSession(referer: String): CsrfSession? {
-        val tokenRes = app.get(
-            "$mainUrl/api/v1/csrf-token",
-            headers = mapOf("Accept" to "application/json"),
-            referer = referer
-        )
+        val tokenRes = runCatching {
+            app.get(
+                "$mainUrl/api/v1/csrf-token",
+                headers = mapOf("Accept" to "application/json"),
+                referer = referer
+            )
+        }.getOrNull() ?: return null
         val cookies = tokenRes.cookies
         val xsrf = cookies.entries.firstOrNull {
             it.key.equals("XSRF-TOKEN", ignoreCase = true) || it.key.lowercase().contains("xsrf")
@@ -1017,18 +1042,40 @@ class KuronimeProvider : MainAPI() {
         val jsonBody = mutableMapOf<String, Any?>("k" to rawPublic.b64url())
         jsonBody.putAll(extraBody)
 
-        val res = app.post(
-            "$mainUrl/api/v1/episodes/$slug/$endpoint",
-            headers = mapOf(
-                "Accept" to "application/json",
-                "X-Requested-With" to "XMLHttpRequest",
-                "X-XSRF-TOKEN" to session.xsrf,
-                "Origin" to mainUrl,
-            ),
-            referer = referer,
-            cookies = session.cookies,
-            json = jsonBody
-        ).text
+        var res = runCatching {
+            app.post(
+                "$mainUrl/api/v1/episodes/$slug/$endpoint",
+                headers = mapOf(
+                    "Accept" to "application/json",
+                    "X-Requested-With" to "XMLHttpRequest",
+                    "X-XSRF-TOKEN" to session.xsrf,
+                    "Origin" to mainUrl,
+                ),
+                referer = referer,
+                cookies = session.cookies,
+                json = jsonBody
+            ).text
+        }.getOrNull()
+
+        if (res.isNullOrBlank() || res.contains("419") || res.contains("CSRF")) {
+            val freshSession = getCsrfSession(referer) ?: session
+            res = runCatching {
+                app.post(
+                    "$mainUrl/api/v1/episodes/$slug/$endpoint",
+                    headers = mapOf(
+                        "Accept" to "application/json",
+                        "X-Requested-With" to "XMLHttpRequest",
+                        "X-XSRF-TOKEN" to freshSession.xsrf,
+                        "Origin" to mainUrl,
+                    ),
+                    referer = referer,
+                    cookies = freshSession.cookies,
+                    json = jsonBody
+                ).text
+            }.getOrNull()
+        }
+
+        if (res.isNullOrBlank()) return null
 
         val envelope = tryParseJson<Envelope>(res)
         val serverKeyText = envelope?.k

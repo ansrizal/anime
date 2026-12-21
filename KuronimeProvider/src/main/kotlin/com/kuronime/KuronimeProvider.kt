@@ -15,11 +15,14 @@ import com.lagradost.cloudstream3.utils.getQualityFromName
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.jsoup.nodes.Document
 import java.math.BigInteger
 import java.net.URLDecoder
 import java.net.URLEncoder
+import kotlin.collections.distinctBy
+import kotlin.collections.filter
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.interfaces.ECPublicKey
@@ -27,6 +30,7 @@ import java.security.spec.ECGenParameterSpec
 import java.security.spec.ECPoint
 import java.security.spec.ECPublicKeySpec
 import java.util.ArrayList
+import java.util.LinkedHashMap
 import javax.crypto.Cipher
 import javax.crypto.KeyAgreement
 import javax.crypto.Mac
@@ -744,11 +748,6 @@ class KuronimeProvider : MainAPI() {
         )
 
         val defaultServers = listOf(
-            // Blogger
-            ServerItem(kind = "embed", host = "blogger", label = "1080p"),
-            ServerItem(kind = "embed", host = "blogger", label = "720p"),
-            ServerItem(kind = "embed", host = "blogger", label = "480p"),
-            ServerItem(kind = "embed", host = "blogger", label = "360p"),
             // Nova
             ServerItem(kind = "embed", host = "nova", label = "1080p"),
             ServerItem(kind = "embed", host = "nova", label = "720p"),
@@ -758,15 +757,15 @@ class KuronimeProvider : MainAPI() {
             ServerItem(kind = "embed", host = "mp4upload", label = "720p"),
             ServerItem(kind = "embed", host = "mp4upload", label = "480p"),
             ServerItem(kind = "embed", host = "mp4upload", label = "360p"),
+            // Pixeldrain
+            ServerItem(kind = "embed", host = "pixeldrain", label = "1080p"),
+            ServerItem(kind = "embed", host = "pixeldrain", label = "720p"),
+            ServerItem(kind = "embed", host = "pixeldrain", label = "480p"),
             // Doodstream
             ServerItem(kind = "embed", host = "doodstream", label = "1080p"),
             ServerItem(kind = "embed", host = "doodstream", label = "720p"),
             ServerItem(kind = "embed", host = "doodstream", label = "480p"),
             ServerItem(kind = "embed", host = "doodstream", label = "360p"),
-            // Pixeldrain
-            ServerItem(kind = "embed", host = "pixeldrain", label = "1080p"),
-            ServerItem(kind = "embed", host = "pixeldrain", label = "720p"),
-            ServerItem(kind = "embed", host = "pixeldrain", label = "480p"),
             // FileLions
             ServerItem(kind = "embed", host = "filelions", label = "1080p"),
             ServerItem(kind = "embed", host = "filelions", label = "720p"),
@@ -775,9 +774,15 @@ class KuronimeProvider : MainAPI() {
             ServerItem(kind = "embed", host = "streamwish", label = "1080p"),
             ServerItem(kind = "embed", host = "streamwish", label = "720p"),
             ServerItem(kind = "embed", host = "streamwish", label = "480p"),
+            // Blogger moved to VERY END as requested
+            ServerItem(kind = "embed", host = "blogger", label = "1080p"),
+            ServerItem(kind = "embed", host = "blogger", label = "720p"),
+            ServerItem(kind = "embed", host = "blogger", label = "480p"),
+            ServerItem(kind = "embed", host = "blogger", label = "360p"),
         )
 
         val serversToFetch = (serverList.orEmpty() + defaultServers)
+            .filter { it.host?.lowercase() != "kuroplayer" && it.host?.lowercase() != "stream" }
             .distinctBy { "${it.host?.lowercase()}_${it.label?.lowercase()}" }
 
         coroutineScope {
@@ -1012,18 +1017,27 @@ class KuronimeProvider : MainAPI() {
     }
 
     private suspend fun getCsrfSession(referer: String): CsrfSession? {
-        val tokenRes = runCatching {
-            app.get(
-                "$mainUrl/api/v1/csrf-token",
-                headers = mapOf("Accept" to "application/json"),
-                referer = referer
-            )
-        }.getOrNull() ?: return null
-        val cookies = tokenRes.cookies
-        val xsrf = cookies.entries.firstOrNull {
-            it.key.equals("XSRF-TOKEN", ignoreCase = true) || it.key.lowercase().contains("xsrf")
-        }?.value?.let { URLDecoder.decode(it, "UTF-8") } ?: return null
-        return CsrfSession(cookies, xsrf)
+        for (attempt in 1..3) {
+            val tokenRes = runCatching {
+                app.get(
+                    "$mainUrl/api/v1/csrf-token",
+                    headers = mapOf(
+                        "Accept" to "application/json",
+                        "User-Agent" to USER_AGENT
+                    ),
+                    referer = referer
+                )
+            }.getOrNull()
+            val cookies = tokenRes?.cookies.orEmpty()
+            val xsrf = cookies.entries.firstOrNull {
+                it.key.equals("XSRF-TOKEN", ignoreCase = true) || it.key.lowercase().contains("xsrf")
+            }?.value?.let { URLDecoder.decode(it, "UTF-8") }
+            if (!xsrf.isNullOrBlank()) {
+                return CsrfSession(cookies, xsrf)
+            }
+            delay(200L * attempt)
+        }
+        return null
     }
 
     private suspend fun fetchKuroApi(
@@ -1031,16 +1045,19 @@ class KuronimeProvider : MainAPI() {
         endpoint: String,
         extraBody: Map<String, Any?>,
         referer: String,
-        session: CsrfSession
+        session: CsrfSession?
     ): String? {
+        val currentSession = session ?: getCsrfSession(referer) ?: return null
+
         val keyPair = KeyPairGenerator.getInstance("EC").apply {
             initialize(ECGenParameterSpec("secp256r1"))
         }.generateKeyPair()
         val publicKey = keyPair.public as ECPublicKey
         val rawPublic = byteArrayOf(4) + publicKey.w.affineX.toFixed(32) + publicKey.w.affineY.toFixed(32)
 
-        val jsonBody = mutableMapOf<String, Any?>("k" to rawPublic.b64url())
+        val jsonBody = LinkedHashMap<String, Any?>()
         jsonBody.putAll(extraBody)
+        jsonBody.put("k", rawPublic.b64url())
 
         var res = runCatching {
             app.post(
@@ -1048,17 +1065,18 @@ class KuronimeProvider : MainAPI() {
                 headers = mapOf(
                     "Accept" to "application/json",
                     "X-Requested-With" to "XMLHttpRequest",
-                    "X-XSRF-TOKEN" to session.xsrf,
+                    "X-XSRF-TOKEN" to currentSession.xsrf,
                     "Origin" to mainUrl,
+                    "User-Agent" to USER_AGENT
                 ),
                 referer = referer,
-                cookies = session.cookies,
+                cookies = currentSession.cookies,
                 json = jsonBody
             ).text
         }.getOrNull()
 
-        if (res.isNullOrBlank() || res.contains("419") || res.contains("CSRF")) {
-            val freshSession = getCsrfSession(referer) ?: session
+        if (res.isNullOrBlank() || res.contains("419") || res.contains("CSRF") || res.contains("Unauthenticated")) {
+            val freshSession = getCsrfSession(referer) ?: currentSession
             res = runCatching {
                 app.post(
                     "$mainUrl/api/v1/episodes/$slug/$endpoint",
@@ -1067,6 +1085,7 @@ class KuronimeProvider : MainAPI() {
                         "X-Requested-With" to "XMLHttpRequest",
                         "X-XSRF-TOKEN" to freshSession.xsrf,
                         "Origin" to mainUrl,
+                        "User-Agent" to USER_AGENT
                     ),
                     referer = referer,
                     cookies = freshSession.cookies,

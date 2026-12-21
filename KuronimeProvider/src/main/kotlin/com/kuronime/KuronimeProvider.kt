@@ -20,7 +20,7 @@ import org.jsoup.nodes.Document
 import java.math.BigInteger
 import java.net.URLDecoder
 import java.net.URLEncoder
-import kotlin.text.MatchResult
+import kotlin.collections.distinctBy
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.interfaces.ECPublicKey
@@ -33,6 +33,50 @@ import javax.crypto.KeyAgreement
 import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
+
+private fun itagToQuality(itag: Int?): Int {
+    return when (itag) {
+        18 -> Qualities.P360.value
+        22 -> Qualities.P720.value
+        37 -> Qualities.P1080.value
+        59 -> Qualities.P480.value
+        43 -> Qualities.P360.value
+        36 -> Qualities.P240.value
+        17 -> Qualities.P144.value
+        137 -> Qualities.P1080.value
+        136 -> Qualities.P720.value
+        135 -> Qualities.P480.value
+        134 -> Qualities.P360.value
+        133 -> Qualities.P240.value
+        160 -> Qualities.P144.value
+        else -> Qualities.Unknown.value
+    }
+}
+
+private fun decodeUnicodeEscapes(input: String): String {
+    val unicodeRegex = Regex("""\\u([0-9a-fA-F]{4})""")
+    var output = input
+    for (step in 0..1) {
+        output = unicodeRegex.replace(output) { match ->
+            match.groupValues[1].toInt(16).toChar().toString()
+        }
+    }
+    output = output.replace("\\/", "/")
+    output = output.replace("\\=", "=")
+    output = output.replace("\\&", "&")
+    output = output.replace("\\\\", "\\")
+    output = output.replace("\\\"", "\"")
+    return output
+}
+
+private fun normalizeVideoUrl(input: String): String {
+    return decodeUnicodeEscapes(input)
+        .replace("\\u003d", "=")
+        .replace("\\u0026", "&")
+        .replace("\\u002F", "/")
+        .replace("\\/", "/")
+        .replace("\\", "")
+}
 
 class BloggerExtractor : ExtractorApi() {
     override val name = "Blogger"
@@ -82,7 +126,7 @@ class BloggerExtractor : ExtractorApi() {
     suspend fun extractDirectVideos(url: String, referer: String?): List<ResolvedVideo> {
         val fixedUrl = if (url.startsWith("//")) "https:$url" else url
 
-        if (fixedUrl.contains("blogger.googleusercontent.com", true)) {
+        if (fixedUrl.contains("blogger.googleusercontent.com", true) || fixedUrl.contains("googlevideo.com", true)) {
             return listOf(
                 ResolvedVideo(
                     fixedUrl,
@@ -97,7 +141,7 @@ class BloggerExtractor : ExtractorApi() {
             )
         }
 
-        val token = Regex("[?&]token=([^&]+)")
+        val token = Regex("[?&](?:token|t)=([^&]+)")
             .find(fixedUrl)
             ?.groupValues
             ?.getOrNull(1)
@@ -113,6 +157,23 @@ class BloggerExtractor : ExtractorApi() {
                 )
             )
         }.getOrNull() ?: return emptyList<ResolvedVideo>()
+
+        val finalUrl = page.url
+        if (finalUrl.contains("googlevideo.com", true) || finalUrl.contains("blogger.googleusercontent.com", true)) {
+            return listOf(
+                ResolvedVideo(
+                    finalUrl,
+                    itagToQuality(
+                        Regex("[?&]itag=(\\d+)")
+                            .find(finalUrl)
+                            ?.groupValues
+                            ?.getOrNull(1)
+                            ?.toIntOrNull()
+                    )
+                )
+            )
+        }
+
         val html = page.text
         val cookies = page.cookies
 
@@ -181,50 +242,6 @@ class BloggerExtractor : ExtractorApi() {
                 )
             }
             .toList()
-    }
-
-    private fun decodeUnicodeEscapes(input: String): String {
-        val unicodeRegex = Regex("""\\u([0-9a-fA-F]{4})""")
-        var output = input
-        for (step in 0..1) {
-            output = unicodeRegex.replace(output) { match ->
-                match.groupValues[1].toInt(16).toChar().toString()
-            }
-        }
-        output = output.replace("\\/", "/")
-        output = output.replace("\\=", "=")
-        output = output.replace("\\&", "&")
-        output = output.replace("\\\\", "\\")
-        output = output.replace("\\\"", "\"")
-        return output
-    }
-
-    private fun normalizeVideoUrl(input: String): String {
-        return decodeUnicodeEscapes(input)
-            .replace("\\u003d", "=")
-            .replace("\\u0026", "&")
-            .replace("\\u002F", "/")
-            .replace("\\/", "/")
-            .replace("\\", "")
-    }
-
-    private fun itagToQuality(itag: Int?): Int {
-        return when (itag) {
-            18 -> Qualities.P360.value
-            22 -> Qualities.P720.value
-            37 -> Qualities.P1080.value
-            59 -> Qualities.P480.value
-            43 -> Qualities.P360.value
-            36 -> Qualities.P240.value
-            17 -> Qualities.P144.value
-            137 -> Qualities.P1080.value
-            136 -> Qualities.P720.value
-            135 -> Qualities.P480.value
-            134 -> Qualities.P360.value
-            133 -> Qualities.P240.value
-            160 -> Qualities.P144.value
-            else -> Qualities.Unknown.value
-        }
     }
 }
 
@@ -603,6 +620,108 @@ class KuronimeProvider : MainAPI() {
         return "$md5Res$randomStr?token=$token&expiry=${System.currentTimeMillis()}"
     }
 
+    private suspend fun extractBloggerStream(
+        mirrorUrl: String,
+        serverLabel: String?,
+        displayName: String,
+        callback: (ExtractorLink) -> Unit
+    ) {
+        val targetQuality = getQualityFromName(serverLabel) ?: Qualities.Unknown.value
+
+        // Direct googlevideo URL
+        if (mirrorUrl.contains("googlevideo.com") || mirrorUrl.contains("googleusercontent.com")) {
+            val itag = Regex("[?&]itag=(\\d+)").find(mirrorUrl)?.groupValues?.get(1)?.toIntOrNull()
+            val q = if (itag != null) itagToQuality(itag) else targetQuality
+            callback(
+                newExtractorLink(
+                    name = "$displayName ${if (q > 0) "${q}p" else serverLabel ?: ""}".trim(),
+                    source = "$name ($displayName)",
+                    url = mirrorUrl,
+                    type = ExtractorLinkType.VIDEO
+                ) {
+                    this.referer = "https://youtube.googleapis.com/"
+                    this.quality = q
+                }
+            )
+            return
+        }
+
+        val pageRes = runCatching {
+            app.get(mirrorUrl, referer = "$mainUrl/")
+        }.getOrNull()
+
+        val finalUrl = pageRes?.url ?: mirrorUrl
+        val text = pageRes?.text ?: ""
+
+        if (finalUrl.contains("googlevideo.com") || finalUrl.contains("googleusercontent.com")) {
+            val itag = Regex("[?&]itag=(\\d+)").find(finalUrl)?.groupValues?.get(1)?.toIntOrNull()
+            val q = if (itag != null) itagToQuality(itag) else targetQuality
+            callback(
+                newExtractorLink(
+                    name = "$displayName ${if (q > 0) "${q}p" else serverLabel ?: ""}".trim(),
+                    source = "$name ($displayName)",
+                    url = finalUrl,
+                    type = ExtractorLinkType.VIDEO
+                ) {
+                    this.referer = "https://youtube.googleapis.com/"
+                    this.quality = q
+                }
+            )
+            return
+        }
+
+        val googleVideoUrls = Regex("""https://[^\s"']*(?:googlevideo\.com/videoplayback|blogger\.googleusercontent\.com)[^\s"']*""")
+            .findAll(decodeUnicodeEscapes(text))
+            .map { it.value }
+            .plus(
+                Regex("""https://[^\s"']*(?:googlevideo\.com/videoplayback|blogger\.googleusercontent\.com)[^\s"']*""")
+                    .findAll(text)
+                    .map { it.value }
+            )
+            .distinctBy { it }
+            .toList()
+
+        if (googleVideoUrls.isNotEmpty()) {
+            for (gUrl in googleVideoUrls) {
+                val cleanUrl = normalizeVideoUrl(gUrl)
+                val itagStr = Regex("[?&]itag=(\\d+)").find(cleanUrl)?.groupValues?.get(1)
+                val itag = itagStr?.toIntOrNull()
+                val q = if (itag != null) itagToQuality(itag) else targetQuality
+                callback(
+                    newExtractorLink(
+                        name = "$displayName ${if (q > 0) "${q}p" else serverLabel ?: ""}".trim(),
+                        source = "$name ($displayName)",
+                        url = cleanUrl,
+                        type = ExtractorLinkType.VIDEO
+                    ) {
+                        this.referer = "https://youtube.googleapis.com/"
+                        this.quality = q
+                    }
+                )
+            }
+            return
+        }
+
+        val token = Regex("[?&](?:token|t)=([^&]+)").find(mirrorUrl)?.groupValues?.get(1)
+        val bloggerUrl = if (token != null && !mirrorUrl.contains("blogger.com")) {
+            "https://www.blogger.com/video.g?token=$token"
+        } else mirrorUrl
+
+        BloggerExtractor().getUrl(bloggerUrl, "$mainUrl/", {}) { link ->
+            callback(
+                ExtractorLink(
+                    source = "$name ($displayName)",
+                    name = "$displayName ${if (link.quality > 0) "${link.quality}p" else serverLabel ?: ""}".trim(),
+                    url = link.url,
+                    referer = link.referer,
+                    quality = if (link.quality > 0) link.quality else targetQuality,
+                    type = link.type,
+                    headers = link.headers
+                )
+            )
+        }
+    }
+
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
@@ -707,20 +826,8 @@ class KuronimeProvider : MainAPI() {
 
                         when {
                             // Blogger / Google Drive
-                            mirrorUrl.contains("blogger.com") || mirrorUrl.contains("/api/rs/blogger") || mirrorUrl.contains("blogspot.com") -> {
-                                BloggerExtractor().getUrl(mirrorUrl, "$mainUrl/", subtitleCallback) { link ->
-                                    callback(
-                                        ExtractorLink(
-                                            source = "$name ($displayName)",
-                                            name = "$displayName ${if (link.quality > 0) "${link.quality}p" else server.label ?: ""}".trim(),
-                                            url = link.url,
-                                            referer = link.referer,
-                                            quality = if (link.quality > 0) link.quality else targetQuality,
-                                            type = link.type,
-                                            headers = link.headers
-                                        )
-                                    )
-                                }
+                            mirrorUrl.contains("blogger.com") || mirrorUrl.contains("/api/rs/blogger") || mirrorUrl.contains("blogspot.com") || mirrorUrl.contains("googlevideo.com") -> {
+                                extractBloggerStream(mirrorUrl, server.label, displayName, callback)
                             }
                             // Nova direct MP4 files
                             mirrorUrl.contains("nova.storage") || mirrorUrl.contains("/api/filesystem/") -> {

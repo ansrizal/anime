@@ -354,6 +354,59 @@ class KuronimeProvider : MainAPI() {
 
     private data class CsrfSession(val cookies: Map<String, String>, val xsrf: String)
 
+    private fun unpackJs(packed: String): String {
+        val p = Regex("""\}\('([^']*)'""").find(packed)?.groupValues?.get(1) ?: return packed
+        val aStr = Regex(""",(\d+),""").find(packed)?.groupValues?.get(1) ?: "62"
+        val a = aStr.toIntOrNull() ?: 62
+        val kStr = Regex("""'([^']*)'\.split""").find(packed)?.groupValues?.get(1) ?: return packed
+        val k = kStr.split('|')
+        var result = p
+        for (i in (k.size - 1) downTo 0) {
+            val key = i.toString(a)
+            val word = k[i]
+            if (word.isNotEmpty()) {
+                result = result.replace(Regex("""\b$key\b"""), word)
+            }
+        }
+        return result
+    }
+
+    private suspend fun extractMp4UploadUrl(embedUrl: String): String? {
+        val html = runCatching { app.get(embedUrl, referer = "$mainUrl/").text }.getOrNull() ?: return null
+        val directUrl = Regex("""player\.src\(\s*["'](https?://[^"']+\.mp4[^"']*)["']""", RegexOption.IGNORE_CASE)
+            .find(html)?.groupValues?.get(1)
+            ?: Regex("""src:\s*["'](https?://[^"']+\.mp4[^"']*)["']""", RegexOption.IGNORE_CASE)
+            .find(html)?.groupValues?.get(1)
+            ?: Regex("""(https?://[a-zA-Z0-9\.\-_]+:\d+/d/[a-zA-Z0-9\-_]+/video\.mp4)""", RegexOption.IGNORE_CASE)
+            .find(html)?.groupValues?.get(1)
+
+        if (directUrl != null) return directUrl
+
+        val packedMatch = Regex("""eval\(function\(p,a,c,k,e,d\).*\)""").find(html)?.value
+        if (packedMatch != null) {
+            val unpacked = unpackJs(packedMatch)
+            return Regex("""(https?://[^\s"']+\.mp4[^\s"']*)""", RegexOption.IGNORE_CASE)
+                .find(unpacked)?.groupValues?.get(1)
+        }
+        return null
+    }
+
+    private suspend fun extractDoodUrl(url: String): String? {
+        val doodUrl = url.replace("doodstream.com", "dood.to")
+            .replace("dood.so", "dood.to")
+            .replace("dood.la", "dood.to")
+            .replace("dood.ws", "dood.to")
+            .replace("ds2play.com", "dood.to")
+        val html = runCatching { app.get(doodUrl, referer = "$mainUrl/").text }.getOrNull() ?: return null
+        val md5Path = Regex("""/pass_md5/[^'"]+""").find(html)?.value ?: return null
+        val md5Url = "https://dood.to$md5Path"
+        val md5Res = runCatching { app.get(md5Url, referer = doodUrl).text }.getOrNull() ?: return null
+        val token = md5Path.substringAfterLast('/')
+        val chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+        val randomStr = (1..10).map { chars.random() }.joinToString("")
+        return "$md5Res$randomStr?token=$token&expiry=${System.currentTimeMillis()}"
+    }
+
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
@@ -384,6 +437,9 @@ class KuronimeProvider : MainAPI() {
             ServerItem(kind = "embed", host = "nova", label = "720p"),
             ServerItem(kind = "embed", host = "nova", label = "480p"),
             ServerItem(kind = "embed", host = "doodstream", label = "1080p"),
+            ServerItem(kind = "embed", host = "doodstream", label = "720p"),
+            ServerItem(kind = "embed", host = "doodstream", label = "480p"),
+            ServerItem(kind = "embed", host = "doodstream", label = "360p"),
         )
 
         val serversToFetch = if (!serverList.isNullOrEmpty()) serverList else defaultServers
@@ -428,7 +484,7 @@ class KuronimeProvider : MainAPI() {
 
             // 2. Mirror servers (Nova, Mp4Upload, Pixeldrain, Doodstream, etc.)
             for (server in serversToFetch) {
-                val host = server.host ?: continue
+                val host = server.host?.lowercase() ?: continue
                 launch {
                     val mirrorUrl = fetchKuroApi(
                         slug,
@@ -444,62 +500,138 @@ class KuronimeProvider : MainAPI() {
                     if (!mirrorUrl.isNullOrBlank()) {
                         val displayName = host.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
                         val serverName = "$displayName ${server.label ?: ""}".trim()
+                        val targetQuality = getQualityFromName(server.label) ?: Qualities.Unknown.value
 
-                        if (mirrorUrl.contains("nova.storage") || mirrorUrl.contains("/api/filesystem/")) {
-                            callback(
-                                newExtractorLink(
-                                    name = serverName,
-                                    source = "$name ($displayName)",
-                                    url = mirrorUrl,
-                                    type = ExtractorLinkType.VIDEO
-                                ) {
-                                    this.referer = "$mainUrl/"
-                                    this.headers = headers
-                                    this.quality = getQualityFromName(server.label) ?: Qualities.Unknown.value
-                                }
-                            )
-                        } else if (mirrorUrl.contains(".m3u8")) {
-                            callback(
-                                newExtractorLink(
-                                    name = serverName,
-                                    source = name,
-                                    url = mirrorUrl,
-                                    type = ExtractorLinkType.M3U8
-                                ) {
-                                    this.referer = "$mainUrl/"
-                                    this.headers = headers
-                                }
-                            )
-                        } else {
-                            val loaded = runCatching {
-                                loadExtractor(mirrorUrl, "$mainUrl/", subtitleCallback) { link ->
-                                    callback(
-                                        ExtractorLink(
-                                            source = "$name ($displayName)",
-                                            name = "$displayName ${server.label ?: ""}".trim(),
-                                            url = link.url,
-                                            referer = link.referer,
-                                            quality = getQualityFromName(server.label) ?: link.quality,
-                                            type = link.type,
-                                            headers = link.headers
-                                        )
-                                    )
-                                }
-                            }.getOrDefault(false)
-
-                            if (!loaded) {
+                        when {
+                            // Nova direct MP4 files
+                            mirrorUrl.contains("nova.storage") || mirrorUrl.contains("/api/filesystem/") -> {
                                 callback(
                                     newExtractorLink(
                                         name = serverName,
-                                        source = name,
+                                        source = "$name ($displayName)",
                                         url = mirrorUrl,
                                         type = ExtractorLinkType.VIDEO
                                     ) {
                                         this.referer = "$mainUrl/"
                                         this.headers = headers
-                                        this.quality = getQualityFromName(server.label) ?: Qualities.Unknown.value
+                                        this.quality = targetQuality
                                     }
                                 )
+                            }
+                            // Pixeldrain direct files
+                            mirrorUrl.contains("pixeldrain.com") -> {
+                                val fileId = mirrorUrl.substringAfterLast('/')
+                                val directPixel = if (mirrorUrl.contains("/api/file/")) mirrorUrl else "https://pixeldrain.com/api/file/$fileId"
+                                callback(
+                                    newExtractorLink(
+                                        name = serverName,
+                                        source = "$name ($displayName)",
+                                        url = directPixel,
+                                        type = ExtractorLinkType.VIDEO
+                                    ) {
+                                        this.referer = "$mainUrl/"
+                                        this.headers = headers
+                                        this.quality = targetQuality
+                                    }
+                                )
+                            }
+                            // Mp4Upload
+                            mirrorUrl.contains("mp4upload.com") -> {
+                                val mp4Direct = extractMp4UploadUrl(mirrorUrl)
+                                if (mp4Direct != null) {
+                                    callback(
+                                        newExtractorLink(
+                                            name = serverName,
+                                            source = "$name ($displayName)",
+                                            url = mp4Direct,
+                                            type = ExtractorLinkType.VIDEO
+                                        ) {
+                                            this.referer = "https://www.mp4upload.com/"
+                                            this.quality = targetQuality
+                                        }
+                                    )
+                                } else {
+                                    runCatching {
+                                        loadExtractor(mirrorUrl, "$mainUrl/", subtitleCallback) { link ->
+                                            callback(
+                                                ExtractorLink(
+                                                    source = "$name ($displayName)",
+                                                    name = serverName,
+                                                    url = link.url,
+                                                    referer = link.referer,
+                                                    quality = targetQuality,
+                                                    type = link.type,
+                                                    headers = link.headers
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            // Doodstream
+                            mirrorUrl.contains("dood") || mirrorUrl.contains("ds2play") -> {
+                                val doodDirect = extractDoodUrl(mirrorUrl)
+                                if (doodDirect != null) {
+                                    callback(
+                                        newExtractorLink(
+                                            name = serverName,
+                                            source = "$name ($displayName)",
+                                            url = doodDirect,
+                                            type = ExtractorLinkType.VIDEO
+                                        ) {
+                                            this.referer = "https://dood.to/"
+                                            this.quality = targetQuality
+                                        }
+                                    )
+                                } else {
+                                    runCatching {
+                                        loadExtractor(mirrorUrl, "$mainUrl/", subtitleCallback) { link ->
+                                            callback(
+                                                ExtractorLink(
+                                                    source = "$name ($displayName)",
+                                                    name = serverName,
+                                                    url = link.url,
+                                                    referer = link.referer,
+                                                    quality = targetQuality,
+                                                    type = link.type,
+                                                    headers = link.headers
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            // Generic M3U8
+                            mirrorUrl.contains(".m3u8") -> {
+                                callback(
+                                    newExtractorLink(
+                                        name = serverName,
+                                        source = name,
+                                        url = mirrorUrl,
+                                        type = ExtractorLinkType.M3U8
+                                    ) {
+                                        this.referer = "$mainUrl/"
+                                        this.headers = headers
+                                    }
+                                )
+                            }
+                            // Generic Fallback
+                            else -> {
+                                runCatching {
+                                    loadExtractor(mirrorUrl, "$mainUrl/", subtitleCallback) { link ->
+                                        callback(
+                                            ExtractorLink(
+                                                source = "$name ($displayName)",
+                                                name = serverName,
+                                                url = link.url,
+                                                referer = link.referer,
+                                                quality = targetQuality,
+                                                type = link.type,
+                                                headers = link.headers
+                                            )
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

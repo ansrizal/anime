@@ -67,6 +67,22 @@ class MirainimeProvider : MainAPI() {
             "Accept-Language" to "id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7"
         )
 
+    /**
+     * Sesi menonton milik Anda sendiri. Situs mewajibkan gerbang iklan (Turnstile + 4x klik iklan)
+     * yang harus dilakukan manusia di browser; hasilnya berupa "pass" 120 menit yang tersimpan
+     * di cookie sesi. Buka mirainime.com di browser, lewati gerbang itu sekali, lalu salin
+     * cookie `laravel_session` (dan `XSRF-TOKEN`) dari DevTools > Application > Cookies, tempel di sini:
+     *   "laravel_session=xxxx; XSRF-TOKEN=yyyy"
+     * Setelah 120 menit pass habis, ulangi.
+     */
+    private val userCookie = ""
+
+    private fun parseCookieString(raw: String): Map<String, String> =
+        raw.split(";").mapNotNull {
+            val i = it.indexOf('=')
+            if (i <= 0) null else it.substring(0, i).trim() to it.substring(i + 1).trim()
+        }.toMap()
+
     private fun dbg(msg: String) {
         Log.d("MirainimeProvider", msg)
     }
@@ -442,6 +458,7 @@ class MirainimeProvider : MainAPI() {
         // Laravel menyimpan sesi/CSRF di cookie (laravel_session, XSRF-TOKEN). Klien HTTP
         // CloudStream tidak menyimpan cookie otomatis, jadi kita bawa sendiri di setiap request.
         val cookieJar = mutableMapOf<String, String>()
+        cookieJar.putAll(parseCookieString(userCookie))
 
         fun xsrfFromCookie(): String? =
             cookieJar["XSRF-TOKEN"]?.let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrNull() }
@@ -755,53 +772,15 @@ class MirainimeProvider : MainAPI() {
             }
         }
 
-        // ---------- 3. Gerbang iklan (cadangan) ----------
-        // Server menuntut token Turnstile pada klik pertama; dari HTTP murni token itu tidak
-        // bisa dibuat. Jika pass sudah aktif / server tidak menuntutnya, ini berhasil.
-        suspend fun unlockGate(): Boolean {
-            val id = epId
-            if (id.isNullOrBlank()) return false
-            val tries = maxOf(clicksRequired, 1) + 2
-            for (i in 1..tries) {
-                try {
-                    val res = sPostJson(
-                        grantUrl,
-                        mapOf(
-                            "episode_id" to (id.toIntOrNull() ?: id),
-                            "cf-turnstile-response" to ""
-                        ),
-                        ajaxHeaders()
-                    )
-                    dbg("gate ${res.code}: ${res.text.take(200)}")
-                    if (res.code == 419 || res.code == 429 || res.code == 403) return false
-                    val tree = runCatching { jsonMapper.readTree(res.text) }.getOrNull() ?: return false
-                    if (res.code == 422) {
-                        dbg("gate butuh token Turnstile (tidak bisa dipenuhi tanpa browser)")
-                        return false
-                    }
-                    if (tree.get("ok")?.asBoolean() != true) return false
-                    val grantedNode = tree.get("granted")
-                    val stillLocked = grantedNode != null && grantedNode.isBoolean && !grantedNode.asBoolean()
-                    if (!stillLocked || (tree.get("pass_until")?.asLong(0) ?: 0L) > 0L) return true
-                } catch (_: Exception) {
-                    return false
-                }
-            }
-            return false
-        }
-
         tryStreamEndpoints()
 
         if (!foundLinks && (gateRequired || passUntil <= System.currentTimeMillis() / 1000)) {
-            if (unlockGate()) {
-                // Browser me-reload halaman setelah gerbang terbuka -> token baru.
-                runCatching {
-                    val res = sGet(epPageUrl)
-                    if (res.code < 400) parsePage(res.text, res.document)
-                }
-                gateRequired = false
-                tryStreamEndpoints()
-            }
+            // Gerbang iklan harus dilewati manusia (Turnstile + klik iklan); tidak diotomatisasi.
+            dbg(
+                "Gerbang iklan belum dibuka untuk sesi ini. " +
+                        if (userCookie.isBlank()) "Isi userCookie dengan cookie sesi browser Anda yang sudah lolos gerbang."
+                        else "userCookie kedaluwarsa (pass 120 menit) -> lewati gerbang lagi di browser dan perbarui cookie."
+            )
         }
 
         // ---------- 4. Halaman embed (/embed/slug/ep) ----------

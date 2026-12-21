@@ -1,7 +1,19 @@
 package com.mirainime
 
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.AlertDialog
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
+import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.lagradost.cloudstream3.*
@@ -12,6 +24,10 @@ import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.io.ByteArrayInputStream
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.delay
 
 class MirainimeProvider : MainAPI() {
     override var mainUrl = "https://mirainime.com"
@@ -68,9 +84,11 @@ class MirainimeProvider : MainAPI() {
             val map = comp.javaClass.getMethod("getSavedCookies").invoke(comp) as Map<String, Map<String, String>>
             map[java.net.URI(mainUrl).host]
         }.getOrNull()
-        val pairs = if (!fromKiller.isNullOrEmpty()) fromKiller else runCatching {
+        val fromWebView = runCatching {
             parseCookieString(CookieManager.getInstance().getCookie(mainUrl) ?: "")
         }.getOrDefault(emptyMap())
+        // CookieManager (dialog/WebView) lebih baru -> menimpa data CloudflareKiller.
+        val pairs = (fromKiller ?: emptyMap()) + fromWebView
         return pairs.filterKeys { it.startsWith("cf_") || it.startsWith("__cf") }
             .entries.joinToString("; ") { "${it.key}=${it.value}" }
     }
@@ -131,6 +149,135 @@ class MirainimeProvider : MainAPI() {
             val i = it.indexOf('=')
             if (i <= 0) null else it.substring(0, i).trim() to it.substring(i + 1).trim()
         }.toMap()
+
+    // ------------------------------------------------------------------
+    // Gerbang iklan: dilewati OLEH PENGGUNA sendiri lewat dialog WebView.
+    // Aplikasi tidak mengisi captcha / menekan tombol iklan secara otomatis.
+    // ------------------------------------------------------------------
+
+    private fun currentActivity(): Activity? {
+        val cls = runCatching { Class.forName("com.lagradost.cloudstream3.CommonActivity") }.getOrNull()
+            ?: return null
+        runCatching {
+            val inst = cls.getField("INSTANCE").get(null)
+            (cls.getMethod("getActivity").invoke(inst) as? Activity)?.let { return it }
+        }
+        runCatching { (cls.getMethod("getActivity").invoke(null) as? Activity)?.let { return it } }
+        runCatching {
+            val comp = cls.getField("Companion").get(null)
+            (comp.javaClass.getMethod("getActivity").invoke(comp) as? Activity)?.let { return it }
+        }
+        return null
+    }
+
+    private val gateStateJs = """
+        (function(){try{
+          if(document.title&&document.title.indexOf('Just a moment')!==-1)return 'challenge';
+          if(typeof window.b2PlayerOptions==='undefined')return 'loading';
+          var g=document.getElementById('player-gate');
+          if(!g||g.classList.contains('hidden'))return 'open';
+          return 'closed';
+        }catch(e){return 'error'}})();
+    """.trimIndent()
+
+    /**
+     * Membuka halaman episode di dialog. Pengguna menyelesaikan captcha dan klik iklan sendiri.
+     * Setelah gerbang terbuka, dialog menutup sendiri dan cookie sesi dikembalikan.
+     * @return cookie (nama -> nilai) sesi yang sudah punya pass, atau null jika dibatalkan/timeout.
+     */
+    @SuppressLint("SetJavaScriptEnabled")
+    private suspend fun passGateWithUser(pageUrl: String): Map<String, String>? {
+        val activity = currentActivity()
+        if (activity == null) {
+            dbg("Activity CloudStream tidak ditemukan; dialog gerbang tidak bisa ditampilkan")
+            return null
+        }
+        val cm = CookieManager.getInstance().also { it.setAcceptCookie(true) }
+        val main = Handler(Looper.getMainLooper())
+        val wvRef = AtomicReference<WebView?>(null)
+        val dlgRef = AtomicReference<AlertDialog?>(null)
+        val cancelled = AtomicBoolean(false)
+        val state = AtomicReference("")
+
+        // Bawa cookie yang sudah ada (cf_clearance dll.) sudah otomatis ada di CookieManager.
+        main.post {
+            try {
+                val wv = WebView(activity)
+                wvRef.set(wv)
+                cm.setAcceptThirdPartyCookies(wv, true)
+                wv.settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    javaScriptCanOpenWindowsAutomatically = true
+                    setSupportMultipleWindows(true)
+                    webViewUserAgent()?.let { userAgentString = it }
+                }
+                wv.webChromeClient = object : WebChromeClient() {
+                    // Iklan membuka jendela baru; cukup diblokir seperti pop-up blocker browser.
+                    override fun onCreateWindow(
+                        view: WebView?, isDialog: Boolean, isUserGesture: Boolean,
+                        resultMsg: android.os.Message?
+                    ): Boolean {
+                        val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                        val popup = WebView(activity)
+                        popup.webViewClient = object : WebViewClient() {
+                            override fun shouldInterceptRequest(
+                                v: WebView?, r: WebResourceRequest?
+                            ): WebResourceResponse =
+                                WebResourceResponse("text/html", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                        }
+                        transport.webView = popup
+                        resultMsg.sendToTarget()
+                        return true
+                    }
+                }
+                wv.webViewClient = WebViewClient()
+
+                val box = FrameLayout(activity)
+                val h = (activity.resources.displayMetrics.heightPixels * 0.7f).toInt()
+                box.addView(wv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, h))
+                val dlg = AlertDialog.Builder(activity)
+                    .setTitle("Lewati gerbang iklan, video akan diputar otomatis")
+                    .setView(box)
+                    .setNegativeButton("Batal") { d, _ -> cancelled.set(true); d.dismiss() }
+                    .setOnCancelListener { cancelled.set(true) }
+                    .create()
+                dlg.show()
+                dlgRef.set(dlg)
+                wv.loadUrl(pageUrl)
+            } catch (t: Throwable) {
+                Log.e("MirainimeProvider", "Gagal membuat dialog gerbang", t)
+                cancelled.set(true)
+            }
+        }
+
+        var result: Map<String, String>? = null
+        val start = System.currentTimeMillis()
+        var last = ""
+        while (System.currentTimeMillis() - start < 5 * 60_000L && !cancelled.get()) {
+            delay(1000)
+            main.post {
+                wvRef.get()?.evaluateJavascript(gateStateJs) { r -> state.set(r?.trim('"') ?: "") }
+            }
+            val st = state.get()
+            if (st != last) { last = st; dbg("gerbang: $st") }
+            if (st == "open") {
+                cm.flush()
+                result = parseCookieString(cm.getCookie(mainUrl) ?: "")
+                break
+            }
+        }
+
+        main.post {
+            dlgRef.getAndSet(null)?.let { runCatching { it.dismiss() } }
+            wvRef.getAndSet(null)?.apply {
+                (parent as? ViewGroup)?.removeView(this)
+                stopLoading()
+                destroy()
+            }
+        }
+        return result
+    }
 
     private fun dbg(msg: String) {
         Log.d("MirainimeProvider", msg)
@@ -823,12 +970,22 @@ class MirainimeProvider : MainAPI() {
 
         tryStreamEndpoints()
 
+        if (!foundLinks && gateRequired) {
+            dbg("Gerbang iklan tertutup -> membuka dialog untuk pengguna")
+            val cookies = passGateWithUser(epPageUrl)
+            if (cookies != null) {
+                // cf_* ditangani smartInterceptor; sisanya (laravel_session, XSRF-TOKEN, ...) kita bawa.
+                cookies.filterKeys { !it.startsWith("cf_") && !it.startsWith("__cf") }
+                    .forEach { (k, v) -> cookieJar[k] = v }
+                gateRequired = false
+                tryStreamEndpoints()
+            }
+        }
+
         if (!foundLinks && (gateRequired || passUntil <= System.currentTimeMillis() / 1000)) {
             // Gerbang iklan harus dilewati manusia (Turnstile + klik iklan); tidak diotomatisasi.
             dbg(
-                "Gerbang iklan belum dibuka untuk sesi ini. " +
-                        if (userCookie.isBlank()) "Isi userCookie dengan cookie sesi browser Anda yang sudah lolos gerbang."
-                        else "userCookie kedaluwarsa (pass 120 menit) -> lewati gerbang lagi di browser dan perbarui cookie."
+                "Gerbang iklan belum terbuka (dibatalkan/timeout). Putar lagi lalu selesaikan gerbang di dialog."
             )
         }
 

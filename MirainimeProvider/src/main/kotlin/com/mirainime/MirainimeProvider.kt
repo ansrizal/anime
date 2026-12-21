@@ -3,6 +3,7 @@ package com.mirainime
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -45,8 +46,6 @@ class MirainimeProvider : MainAPI() {
         TvType.OVA
     )
 
-    // Data diawali "home:" -> ambil baris (section) di beranda berdasarkan judul <h2>.
-    // Selain itu -> halaman berpaginasi (?page=N) yang HTML-nya sudah terbukti ada.
     override val mainPage = mainPageOf(
         "home:Episode Terbaru" to "Episode Terbaru",
         "home:Sedang Tren" to "Sedang Tren",
@@ -57,14 +56,6 @@ class MirainimeProvider : MainAPI() {
 
     private val jsonMapper = jacksonObjectMapper()
 
-    /**
-     * PENYEBAB UTAMA 403: situs dilindungi Cloudflare (challenge-platform / cf_clearance).
-     * CloudflareKiller membuka WebView sekali, menyelesaikan tantangan, menyimpan cookie
-     * cf_clearance + User-Agent WebView, lalu otomatis memakainya di request berikutnya.
-     * (Kelas "TurnstileInterceptor" pada kode lama tidak ada di CloudStream.)
-     */
-    // Dimuat lewat refleksi: kelas ini ada di aplikasi CloudStream (bukan di library stub
-    // yang dipakai saat build), sehingga import langsung gagal dikompilasi.
     private val cloudflareKiller: Interceptor? by lazy {
         runCatching {
             Class.forName("com.lagradost.cloudstream3.network.CloudflareKiller")
@@ -77,7 +68,6 @@ class MirainimeProvider : MainAPI() {
     private val userAgent =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
-    /** Cookie Cloudflare (cf_clearance dll.) yang sudah disimpan CloudflareKiller / WebView. */
     private fun cfCookieHeader(): String {
         val fromKiller = runCatching {
             val cls = Class.forName("com.lagradost.cloudstream3.network.CloudflareKiller")
@@ -89,7 +79,6 @@ class MirainimeProvider : MainAPI() {
         val fromWebView = runCatching {
             parseCookieString(CookieManager.getInstance().getCookie(mainUrl) ?: "")
         }.getOrDefault(emptyMap())
-        // CookieManager (dialog/WebView) lebih baru -> menimpa data CloudflareKiller.
         val pairs = (fromKiller ?: emptyMap()) + fromWebView
         return pairs.filterKeys { it.startsWith("cf_") || it.startsWith("__cf") }
             .entries.joinToString("; ") { "${it.key}=${it.value}" }
@@ -101,13 +90,6 @@ class MirainimeProvider : MainAPI() {
         comp.javaClass.getMethod("getWebViewUserAgent").invoke(comp) as String?
     }.getOrNull()
 
-    /**
-     * PENYEBAB "LOADING TERUS": respons 403 dari /streams (gerbang iklan) juga berasal dari
-     * Cloudflare, sehingga CloudflareKiller mengira itu tantangan dan membuka WebView 60 detik
-     * untuk SETIAP endpoint. Maka request XHR (JSON) tidak lewat CloudflareKiller; cukup
-     * dibawakan cookie cf_clearance + User-Agent WebView yang sama. Hanya halaman HTML yang
-     * lewat CloudflareKiller.
-     */
     private val smartInterceptor: Interceptor? by lazy {
         val killer = cloudflareKiller
         if (killer == null) null else Interceptor { chain ->
@@ -128,22 +110,12 @@ class MirainimeProvider : MainAPI() {
         }
     }
 
-    // JANGAN set User-Agent di request yang lewat CloudflareKiller:
-    // cf_clearance terikat pada UA WebView, UA berbeda = 403 lagi.
     private val pageHeaders: Map<String, String>
         get() = mapOf(
             "Referer" to "$mainUrl/",
             "Accept-Language" to "id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7"
         )
 
-    /**
-     * Sesi menonton milik Anda sendiri. Situs mewajibkan gerbang iklan (Turnstile + 4x klik iklan)
-     * yang harus dilakukan manusia di browser; hasilnya berupa "pass" 120 menit yang tersimpan
-     * di cookie sesi. Buka mirainime.com di browser, lewati gerbang itu sekali, lalu salin
-     * cookie `laravel_session` (dan `XSRF-TOKEN`) dari DevTools > Application > Cookies, tempel di sini:
-     *   "laravel_session=xxxx; XSRF-TOKEN=yyyy"
-     * Setelah 120 menit pass habis, ulangi.
-     */
     private val userCookie = ""
 
     private fun parseCookieString(raw: String): Map<String, String> =
@@ -151,11 +123,6 @@ class MirainimeProvider : MainAPI() {
             val i = it.indexOf('=')
             if (i <= 0) null else it.substring(0, i).trim() to it.substring(i + 1).trim()
         }.toMap()
-
-    // ------------------------------------------------------------------
-    // Gerbang iklan: dilewati OLEH PENGGUNA sendiri lewat dialog WebView.
-    // Aplikasi tidak mengisi captcha / menekan tombol iklan secara otomatis.
-    // ------------------------------------------------------------------
 
     private fun currentActivity(): Activity? {
         val cls = runCatching { Class.forName("com.lagradost.cloudstream3.CommonActivity") }.getOrNull()
@@ -183,25 +150,54 @@ class MirainimeProvider : MainAPI() {
     """.trimIndent()
 
     /**
-     * Membuka halaman episode di dialog. Pengguna menyelesaikan captcha dan klik iklan sendiri.
-     * Setelah gerbang terbuka, dialog menutup sendiri dan cookie sesi dikembalikan.
+     * Auto-gate: buka halaman episode di WebView, otomatis klik tombol iklan berulang,
+     * blokir popup iklan, tunggu Turnstile. Kalau Turnstile butuh user click, dialog
+     * diperbesar agar user bisa lihat & klik checkbox. Setelah pass didapat, dialog
+     * menutup sendiri dan cookie sesi dikembalikan.
+     *
      * @return cookie (nama -> nilai) sesi yang sudah punya pass, atau null jika dibatalkan/timeout.
      */
     @SuppressLint("SetJavaScriptEnabled")
-    private suspend fun passGateWithUser(pageUrl: String): Map<String, String>? {
-        val activity = currentActivity()
-        if (activity == null) {
-            dbg("Activity CloudStream tidak ditemukan; dialog gerbang tidak bisa ditampilkan")
+    private suspend fun passGateAuto(pageUrl: String): Map<String, String>? {
+        val activity = currentActivity() ?: run {
+            dbg("Activity tidak ditemukan; dialog gate tidak bisa ditampilkan")
             return null
         }
         val cm = CookieManager.getInstance().also { it.setAcceptCookie(true) }
         val main = Handler(Looper.getMainLooper())
         val wvRef = AtomicReference<WebView?>(null)
         val dlgRef = AtomicReference<AlertDialog?>(null)
+        val boxRef = AtomicReference<FrameLayout?>(null)
         val cancelled = AtomicBoolean(false)
-        val state = AtomicReference("")
+        val passUntilRef = AtomicReference(0L)
+        val verifyingSinceRef = AtomicReference(0L)
+        var promoted = false
 
-        // Bawa cookie yang sudah ada (cf_clearance dll.) sudah otomatis ada di CookieManager.
+        val screenH = activity.resources.displayMetrics.heightPixels
+        val smallH = (screenH * 0.30f).toInt()
+        val bigH = (screenH * 0.65f).toInt()
+
+        // JS auto-click: klik [data-gate-ad] tiap 2 dtk selama belum granted.
+        val autoClickJs = """
+            (function(){
+                try {
+                    var g = document.getElementById('player-gate');
+                    if (!g) return 'nopage';
+                    if (g.classList.contains('hidden')) return 'open';
+                    var u = parseInt(g.dataset.passUntil || '0', 10);
+                    if (u > Math.floor(Date.now()/1000)) return 'granted';
+                    var b = g.querySelector('[data-gate-ad]');
+                    if (!b) return 'nobtn';
+                    if (b.disabled) {
+                        var s = g.querySelector('[data-gate-status]');
+                        return 'disabled:' + (s ? s.textContent : '');
+                    }
+                    b.click();
+                    return 'clicked';
+                } catch(e) { return 'err:' + e.message; }
+            })();
+        """.trimIndent()
+
         main.post {
             try {
                 val wv = WebView(activity)
@@ -210,36 +206,25 @@ class MirainimeProvider : MainAPI() {
                 wv.settings.apply {
                     javaScriptEnabled = true
                     domStorageEnabled = true
-                    javaScriptCanOpenWindowsAutomatically = true
+                    javaScriptCanOpenWindowsAutomatically = false
                     setSupportMultipleWindows(true)
                     webViewUserAgent()?.let { userAgentString = it }
                 }
+                // Blokir popup iklan agar tidak steal focus
                 wv.webChromeClient = object : WebChromeClient() {
-                    // Iklan membuka jendela baru; cukup diblokir seperti pop-up blocker browser.
                     override fun onCreateWindow(
                         view: WebView?, isDialog: Boolean, isUserGesture: Boolean,
                         resultMsg: android.os.Message?
-                    ): Boolean {
-                        val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
-                        val popup = WebView(activity)
-                        popup.webViewClient = object : WebViewClient() {
-                            override fun shouldInterceptRequest(
-                                v: WebView?, r: WebResourceRequest?
-                            ): WebResourceResponse =
-                                WebResourceResponse("text/html", "utf-8", ByteArrayInputStream(ByteArray(0)))
-                        }
-                        transport.webView = popup
-                        resultMsg.sendToTarget()
-                        return true
-                    }
+                    ): Boolean = false
                 }
                 wv.webViewClient = WebViewClient()
 
                 val box = FrameLayout(activity)
-                val h = (activity.resources.displayMetrics.heightPixels * 0.7f).toInt()
-                box.addView(wv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, h))
+                boxRef.set(box)
+                box.addView(wv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, smallH))
+
                 val dlg = AlertDialog.Builder(activity)
-                    .setTitle("Lewati gerbang iklan, video akan diputar otomatis")
+                    .setTitle("Menyiapkan pemutaran...")
                     .setView(box)
                     .setNegativeButton("Batal") { d, _ -> cancelled.set(true); d.dismiss() }
                     .setOnCancelListener { cancelled.set(true) }
@@ -248,22 +233,59 @@ class MirainimeProvider : MainAPI() {
                 dlgRef.set(dlg)
                 wv.loadUrl(pageUrl)
             } catch (t: Throwable) {
-                Log.e("MirainimeProvider", "Gagal membuat dialog gerbang", t)
+                Log.e("MirainimeProvider", "Gagal membuat dialog gate", t)
                 cancelled.set(true)
             }
         }
 
         var result: Map<String, String>? = null
         val start = System.currentTimeMillis()
-        var last = ""
-        while (System.currentTimeMillis() - start < 5 * 60_000L && !cancelled.get()) {
-            delay(1000)
-            main.post {
-                wvRef.get()?.evaluateJavascript(gateStateJs) { r -> state.set(r?.trim('"') ?: "") }
+        var lastClick = 0L
+
+        while (System.currentTimeMillis() - start < 3 * 60_000L && !cancelled.get()) {
+            delay(1200)
+
+            if (System.currentTimeMillis() - lastClick > 2000) {
+                lastClick = System.currentTimeMillis()
+                main.post {
+                    wvRef.get()?.evaluateJavascript(autoClickJs) { raw ->
+                        val r = raw?.trim('"') ?: ""
+                        when {
+                            r == "open" || r == "granted" -> passUntilRef.set(1L)
+                            r.startsWith("disabled:Memverifikasi") -> {
+                                if (verifyingSinceRef.get() == 0L) {
+                                    verifyingSinceRef.set(System.currentTimeMillis())
+                                }
+                            }
+                            else -> verifyingSinceRef.set(0L)
+                        }
+                    }
+                }
             }
-            val st = state.get()
-            if (st != last) { last = st; dbg("gerbang: $st") }
-            if (st == "open") {
+
+            // Kalau stuck "Memverifikasi captcha…" > 4 dtk -> Turnstile butuh user click.
+            if (!promoted && verifyingSinceRef.get() > 0L &&
+                System.currentTimeMillis() - verifyingSinceRef.get() > 4_000
+            ) {
+                promoted = true
+                main.post {
+                    dlgRef.get()?.setTitle("Centang 'Verifikasi Anda adalah manusia'")
+                    boxRef.get()?.let { box ->
+                        box.layoutParams = box.layoutParams?.also { it.height = bigH }
+                        box.requestLayout()
+                    }
+                    wvRef.get()?.let { wv ->
+                        wv.layoutParams = wv.layoutParams?.also { it.height = bigH }
+                        wv.requestLayout()
+                    }
+                    dlgRef.get()?.window?.setLayout(
+                        ViewGroup.LayoutParams.MATCH_PARENT, bigH + 200
+                    )
+                }
+                dbg("Gate promoted -> user perlu klik Turnstile checkbox")
+            }
+
+            if (passUntilRef.get() > 0L) {
                 cm.flush()
                 result = parseCookieString(cm.getCookie(mainUrl) ?: "")
                 break
@@ -281,13 +303,39 @@ class MirainimeProvider : MainAPI() {
         return result
     }
 
-    // Sesi yang sudah lolos gerbang disimpan di sini agar pemutaran berikutnya (ganti episode,
-    // muat ulang link yang kedaluwarsa) TIDAK memunculkan popup lagi selama pass (120 menit) hidup.
     @Volatile private var savedSession: Map<String, String> = emptyMap()
     @Volatile private var lastCancelMs = 0L
     private val gateMutex = Mutex()
 
-    /** Cookie sesi (non-Cloudflare) yang dipegang WebView, termasuk hasil verifikasi pengguna. */
+    // =====================================================================
+    // Persistent session: simpan cookie hasil gate ke SharedPreferences
+    // supaya setelah CloudStream restart, user tidak perlu gate lagi selama
+    // pass 120 menit masih hidup.
+    // =====================================================================
+    private fun persistSession(cookies: Map<String, String>) {
+        val ctx = currentActivity()?.applicationContext ?: return
+        val prefs = ctx.getSharedPreferences("mirainime_session", Context.MODE_PRIVATE)
+        val json = runCatching { jsonMapper.writeValueAsString(cookies) }.getOrNull() ?: return
+        prefs.edit()
+            .putString("cookies", json)
+            .putLong("saved_at", System.currentTimeMillis())
+            .apply()
+        dbg("persistSession: saved ${cookies.size} cookies")
+    }
+
+    private fun loadPersistedSession(): Map<String, String> {
+        val ctx = currentActivity()?.applicationContext ?: return emptyMap()
+        val prefs = ctx.getSharedPreferences("mirainime_session", Context.MODE_PRIVATE)
+        val savedAt = prefs.getLong("saved_at", 0L)
+        // Pass 120 menit -> consider expired at 115 menit (margin)
+        if (savedAt == 0L || System.currentTimeMillis() - savedAt > 115 * 60_000L) return emptyMap()
+        val json = prefs.getString("cookies", null) ?: return emptyMap()
+        return runCatching {
+            val node = jsonMapper.readTree(json)
+            node.fields().asSequence().associate { it.key to it.value.asText() }
+        }.getOrDefault(emptyMap())
+    }
+
     private fun webSessionCookies(): Map<String, String> = runCatching {
         parseCookieString(CookieManager.getInstance().getCookie(mainUrl) ?: "")
             .filterKeys { !it.startsWith("cf_") && !it.startsWith("__cf") }
@@ -302,7 +350,6 @@ class MirainimeProvider : MainAPI() {
     private suspend fun getDoc(url: String): Document {
         var res = app.get(url, headers = pageHeaders, interceptor = smartInterceptor)
         if (res.code == 403 || res.code == 503) {
-            // Coba sekali lagi setelah CloudflareKiller menyimpan cookie.
             res = app.get(url, headers = pageHeaders, interceptor = smartInterceptor)
         }
         return res.document
@@ -337,7 +384,6 @@ class MirainimeProvider : MainAPI() {
 
     // ------------------------------------------------------------------ MAIN PAGE
 
-    /** Kartu dari tautan <a> (beranda / ongoing / daftar). */
     private fun Element.toCardResult(): SearchResponse? {
         val href = attr("href")
         if (!href.contains("/anime/") || href.endsWith("/download")) return null
@@ -354,7 +400,6 @@ class MirainimeProvider : MainAPI() {
         }
     }
 
-    /** Kartu hasil pencarian / daftar (.ctx-card). */
     private fun Element.toSearchResult(): AnimeSearchResponse? {
         val linkElem = this.selectFirst("a[href*=\"/anime/\"]") ?: return null
         val href = getProperAnimeLink(linkElem.attr("href"))
@@ -451,10 +496,6 @@ class MirainimeProvider : MainAPI() {
 
     // ------------------------------------------------------------------ LOAD
 
-    /**
-     * Mengambil objek JSON `window.b2PlayerOptions = {...};` dengan pencocokan kurung kurawal
-     * (aman walau judul episode mengandung karakter `};`).
-     */
     private fun extractPlayerOptionsJson(html: String): String? {
         val marker = Regex("window\\.b2PlayerOptions\\s*=\\s*").find(html) ?: return null
         var i = marker.range.last + 1
@@ -530,10 +571,8 @@ class MirainimeProvider : MainAPI() {
             }
         }
 
-        // 1. b2PlayerOptions di halaman detail (jika ada)
         parsePlayerOptions(docHtml)
 
-        // 2. Halaman episode memuat window.b2PlayerOptions berisi SEMUA episode
         if (episodesList.isEmpty()) {
             val firstEpUrl = document.selectFirst("a[href*=\"/episode/\"]")?.attr("href")?.let { fixUrl(it) }
                 ?: "$mainUrl/anime/$slug/episode/1"
@@ -544,7 +583,6 @@ class MirainimeProvider : MainAPI() {
             }
         }
 
-        // 3. Fallback: link episode di halaman detail
         if (episodesList.isEmpty()) {
             document.select("a[href*=\"/episode/\"]").forEach { elem ->
                 val epUrl = fixUrl(elem.attr("href"))
@@ -584,7 +622,6 @@ class MirainimeProvider : MainAPI() {
         }
     }
 
-    /** Key JSON yang biasanya berisi URL video/stream (dipakai oleh fallback harvest). */
     private val urlKeys = setOf(
         "url", "src", "file", "link", "source", "stream", "stream_url", "streamurl",
         "hls", "hlsurl", "hls_url", "m3u8", "playlist", "download", "download_url",
@@ -601,7 +638,6 @@ class MirainimeProvider : MainAPI() {
 
     private data class FoundUrl(val url: String, val label: String?, val isSubtitle: Boolean)
 
-    /** Fallback: telusuri seluruh pohon JSON dan kumpulkan URL video/subtitle. */
     private fun harvestUrls(node: JsonNode?, parentLabel: String?, key: String?, out: MutableList<FoundUrl>) {
         if (node == null || node.isNull) return
         when {
@@ -665,10 +701,18 @@ class MirainimeProvider : MainAPI() {
         val addedUrls = mutableSetOf<String>()
 
         // ---------- Sesi cookie ----------
-        // Laravel menyimpan sesi/CSRF di cookie (laravel_session, XSRF-TOKEN). Klien HTTP
-        // CloudStream tidak menyimpan cookie otomatis, jadi kita bawa sendiri di setiap request.
         val cookieJar = mutableMapOf<String, String>()
         cookieJar.putAll(parseCookieString(userCookie))
+
+        // NEW: kalau savedSession (RAM) kosong, coba load dari SharedPreferences
+        // (persist antar restart CloudStream selama pass 120 menit masih hidup).
+        if (savedSession.isEmpty()) {
+            val persisted = loadPersistedSession()
+            if (persisted.isNotEmpty()) {
+                savedSession = persisted
+                dbg("Loaded persisted session (${persisted.size} cookies)")
+            }
+        }
         cookieJar.putAll(savedSession)
 
         fun xsrfFromCookie(): String? =
@@ -737,7 +781,6 @@ class MirainimeProvider : MainAPI() {
                 "Referer" to "$mainUrl/",
                 "Origin" to mainUrl
             )
-            // Video di domain Mirainime sendiri bisa ikut memeriksa sesi.
             if (cleanUrl.contains("mirainime")) {
                 val webCookie = runCatching {
                     val cm = CookieManager.getInstance()
@@ -789,7 +832,6 @@ class MirainimeProvider : MainAPI() {
             val cleanUrl = fixUrl(if (url.startsWith("//")) "https:$url" else url)
             if (cleanUrl.isBlank() || cleanUrl.contains("javascript:") || !cleanUrl.startsWith("http")) return
             if (addedUrls.contains(cleanUrl) || isHtmlWebpageUrl(cleanUrl)) return
-            // File OP/ED (lagu pembuka/penutup) BUKAN video episode.
             if (cleanUrl.contains("/themes/", true) ||
                 cleanUrl.contains("animethemes.moe", true) ||
                 Regex("-(OP|ED)\\d+[a-z]*\\.(webm|mp4)", RegexOption.IGNORE_CASE).containsMatchIn(cleanUrl)
@@ -814,12 +856,6 @@ class MirainimeProvider : MainAPI() {
         var gateRequired = false
         var gatePassedByUser = false
 
-        /**
-         * Memproses respons /streams. Format asli (lihat stream_respon):
-         * { "sources":[], "gdriveSources":[{resolution,url,size,alternates:[{url,size}]}],
-         *   "hlsUrl":null, "mirror_token":"..." }
-         * Pemutar web juga menerima "stream_urls" dan "hls_url".
-         */
         suspend fun processStreamJson(text: String, referer: String) {
             val trimmed = text.trim()
             if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return
@@ -868,7 +904,6 @@ class MirainimeProvider : MainAPI() {
                 }
             }
 
-            // Struktur tak dikenal -> telusuri generik.
             if (foundLinks == before) {
                 val found = mutableListOf<FoundUrl>()
                 harvestUrls(root, null, null, found)
@@ -951,7 +986,6 @@ class MirainimeProvider : MainAPI() {
             return h
         }
 
-        // Video mentah yang kebetulan sudah ada di HTML halaman episode.
         Regex("https?:\\\\?/\\\\?/[^\"'\\s<>]+?\\.(?:m3u8|mp4)[^\"'\\s<>]*").findAll(epDocHtml).forEach {
             val u = it.value.replace("\\/", "/")
             if (!isHtmlWebpageUrl(u)) processUrl(u, null, epPageUrl)
@@ -972,7 +1006,6 @@ class MirainimeProvider : MainAPI() {
                     val res = sGet(endpoint, ajaxHeaders())
                     dbg("GET ${res.code} $endpoint")
                     if (res.code == 401 || res.code == 403) {
-                        // Bisa gerbang iklan, bisa Cloudflare; kalau JSON -> gerbang.
                         val body = res.text.replace(Regex("\\s+"), " ").take(220)
                         dbg("  body: $body | server=${res.headers["server"]} cookies=${cookieJar.keys}")
                         gateRequired = true
@@ -1000,20 +1033,19 @@ class MirainimeProvider : MainAPI() {
         tryStreamEndpoints()
 
         if (!foundLinks && gateRequired) {
-            // Satu dialog pada satu waktu; pemanggil lain menunggu lalu memakai sesi hasilnya.
             gateMutex.withLock {
-                // Langkah 1 (tanpa popup): WebView mungkin sudah punya sesi yang lolos gerbang.
+                // Langkah 1: WebView mungkin sudah punya sesi yang lolos gerbang.
                 cookieJar.putAll(webSessionCookies())
                 gateRequired = false
                 gatePassedByUser = true
                 refreshWithSession()
                 tryStreamEndpoints()
 
-                // Langkah 2: popup hanya bila sesi memang belum/tidak lagi lolos gerbang.
+                // Langkah 2: auto-gate (klik iklan otomatis; Turnstile tetap butuh user click).
                 val recentlyCancelled = System.currentTimeMillis() - lastCancelMs < 60_000L
                 if (!foundLinks && gateRequired && !recentlyCancelled) {
-                    dbg("Pass tidak ada/kedaluwarsa -> membuka dialog verifikasi")
-                    val cookies = passGateWithUser(epPageUrl)
+                    dbg("Pass tidak ada/kedaluwarsa -> auto-gate attempt")
+                    val cookies = passGateAuto(epPageUrl)
                     if (cookies == null) {
                         lastCancelMs = System.currentTimeMillis()
                     } else {
@@ -1030,12 +1062,13 @@ class MirainimeProvider : MainAPI() {
         // Simpan sesi yang terbukti berhasil untuk pemutaran berikutnya.
         if (foundLinks) {
             savedSession = cookieJar.filterKeys { !it.startsWith("cf_") && !it.startsWith("__cf") }.toMap()
+            persistSession(savedSession)
+            dbg("Session saved (${savedSession.size} cookies)")
         } else if (gateRequired) {
             savedSession = emptyMap()
         }
 
         if (!foundLinks && (gateRequired || passUntil <= System.currentTimeMillis() / 1000)) {
-            // Gerbang iklan harus dilewati manusia (Turnstile + klik iklan); tidak diotomatisasi.
             dbg(
                 "Gerbang iklan belum terbuka (dibatalkan/timeout). Putar lagi lalu selesaikan gerbang di dialog."
             )

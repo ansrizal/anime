@@ -75,7 +75,7 @@ class KuronimeProvider : MainAPI() {
         val animes: Any? = null,
         val latest: Latest? = null,
         val episode: EpisodeDetail? = null,
-        val episodes: List<EpisodeItem>? = null,
+        val episodes: Any? = null,
         val pagination: Pagination? = null,
         val servers: List<ServerItem>? = null,
         val heroSlides: List<AnimeItem>? = null,
@@ -118,8 +118,8 @@ class KuronimeProvider : MainAPI() {
         val status: String? = null,
         val score: Double? = null,
         val trailer: String? = null,
-        val genres: List<Label>? = null,
-        val episodes: List<EpisodeItem>? = null,
+        val genres: Any? = null,
+        val episodes: Any? = null,
     )
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -148,7 +148,7 @@ class KuronimeProvider : MainAPI() {
 
         fun extractList(any: Any?): List<*>? = when (any) {
             is List<*> -> any
-            is Map<*, *> -> any["data"] as? List<*>
+            is Map<*, *> -> (any["data"] as? List<*>) ?: (any["all"] as? List<*>)
             else -> null
         }
 
@@ -159,9 +159,15 @@ class KuronimeProvider : MainAPI() {
             ?: props.newRelease
             ?: props.newAdded
             ?: props.justCompleted
-            .orEmpty()
+            ?: emptyList<Any>()
 
-        return rawList.mapNotNull { tryParseJson<AnimeItem>(it?.toJson()) }
+        return rawList.mapNotNull { item ->
+            when (item) {
+                is AnimeItem -> item
+                null -> null
+                else -> tryParseJson<AnimeItem>(item.toJson())
+            }
+        }
     }
 
     private fun animeObject(props: Props?): AnimeItem? {
@@ -226,15 +232,30 @@ class KuronimeProvider : MainAPI() {
         val title = anime.title ?: anime.name ?: throw ErrorLoadingException("Title not found")
         val animeUrl = anime.href?.let { fixUrl(it) } ?: url
 
-        val epList = page.props?.episodes
-        val rawEpisodes = if (!epList.isNullOrEmpty()) epList else anime.episodes.orEmpty()
-        val episodes = rawEpisodes.mapNotNull { ep ->
-            val href = ep.href ?: return@mapNotNull null
+        val rawEpisodes: List<*>? = when (val ep = page.props?.episodes ?: anime.episodes) {
+            is List<*> -> ep
+            is Map<*, *> -> ep["data"] as? List<*>
+            else -> null
+        }
+        val episodes = rawEpisodes.orEmpty().mapNotNull { ep ->
+            val item = tryParseJson<EpisodeItem>(ep?.toJson()) ?: return@mapNotNull null
+            val href = item.href ?: return@mapNotNull null
             newEpisode(fixUrl(href)) {
-                this.name = ep.number?.let { "Episode $it" } ?: ep.title
-                this.episode = ep.number
+                this.name = item.number?.let { "Episode $it" } ?: item.title
+                this.episode = item.number
             }
         }.distinctBy { it.data }.sortedBy { it.episode }
+
+        val genreList: List<String>? = when (val g = anime.genres) {
+            is List<*> -> g.mapNotNull {
+                when (it) {
+                    is String -> it
+                    is Map<*, *> -> (it["label"] ?: it["name"])?.toString()
+                    else -> tryParseJson<Label>(it?.toJson())?.label
+                }
+            }
+            else -> null
+        }
 
         return newAnimeLoadResponse(title, animeUrl, tvType(anime.type)) {
             engName = title
@@ -242,7 +263,7 @@ class KuronimeProvider : MainAPI() {
             backgroundPosterUrl = anime.banner ?: anime.poster ?: anime.thumbnail
             year = anime.year
             plot = anime.description
-            tags = anime.genres?.mapNotNull { it.label }
+            tags = genreList
             showStatus = when (anime.status?.lowercase()) {
                 "ongoing" -> ShowStatus.Ongoing
                 "completed" -> ShowStatus.Completed

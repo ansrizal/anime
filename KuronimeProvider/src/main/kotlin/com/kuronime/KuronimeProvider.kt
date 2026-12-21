@@ -41,10 +41,10 @@ class KuronimeProvider : MainAPI() {
 
     override val mainPage = mainPageOf(
         "latest" to "Episode Terbaru",
-        "status=ongoing" to "Ongoing",
-        "status=completed" to "Completed",
-        "type=movie" to "Movie",
-        "" to "Daftar Anime",
+        "ongoing-anime" to "Ongoing",
+        "completed-anime" to "Completed",
+        "movies" to "Movie",
+        "anime" to "Daftar Anime",
     )
 
     // ---- page data ----
@@ -72,11 +72,16 @@ class KuronimeProvider : MainAPI() {
     @JsonIgnoreProperties(ignoreUnknown = true)
     data class Props(
         val anime: Any? = null, // a list/paginated object on archive pages, an object on anime/episode pages
+        val animes: Any? = null,
         val latest: Latest? = null,
         val episode: EpisodeDetail? = null,
         val episodes: List<EpisodeItem>? = null,
         val pagination: Pagination? = null,
         val servers: List<ServerItem>? = null,
+        val heroSlides: List<AnimeItem>? = null,
+        val newRelease: List<AnimeItem>? = null,
+        val newAdded: List<AnimeItem>? = null,
+        val justCompleted: List<AnimeItem>? = null,
     )
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -99,8 +104,12 @@ class KuronimeProvider : MainAPI() {
     @JsonIgnoreProperties(ignoreUnknown = true)
     data class AnimeItem(
         val title: String? = null,
+        val name: String? = null,
         val href: String? = null,
+        val url: String? = null,
+        val slug: String? = null,
         val poster: String? = null,
+        val thumbnail: String? = null,
         val banner: String? = null,
         val type: String? = null,
         val year: Int? = null,
@@ -120,21 +129,39 @@ class KuronimeProvider : MainAPI() {
         val el = doc.selectFirst("#app[data-page]")
             ?: doc.selectFirst("[data-page]")
             ?: doc.selectFirst("script[data-page]")
-        val attrJson = el?.attr("data-page")
-        val dataJson = el?.data()
-        val json = if (!attrJson.isNullOrEmpty() && attrJson.trim().isNotEmpty()) attrJson else if (!dataJson.isNullOrEmpty() && dataJson.trim().isNotEmpty()) dataJson else null
+            ?: doc.selectFirst("script[id=app]")
+
+        val attrJson = el?.attr("data-page")?.trim()
+        val dataJson = el?.data()?.trim()?.ifEmpty { null }
+            ?: el?.text()?.trim()?.ifEmpty { null }
+
+        val json = when {
+            !attrJson.isNullOrEmpty() && attrJson.startsWith("{") -> attrJson
+            !dataJson.isNullOrEmpty() && dataJson.startsWith("{") -> dataJson
+            else -> null
+        }
         return tryParseJson<InertiaPage>(json)
     }
 
     private fun animeList(props: Props?): List<AnimeItem> {
-        val anime = props?.anime
-        val raw: List<*>? = when (anime) {
-            is List<*> -> anime
-            is Map<*, *> -> (anime["data"] as? List<*>)
+        if (props == null) return emptyList()
+
+        fun extractList(any: Any?): List<*>? = when (any) {
+            is List<*> -> any
+            is Map<*, *> -> any["data"] as? List<*>
             else -> null
         }
-        val items = raw ?: props?.latest?.all.orEmpty()
-        return items.mapNotNull { tryParseJson<AnimeItem>(it?.toJson()) }
+
+        val rawList = extractList(props.anime)
+            ?: extractList(props.animes)
+            ?: props.latest?.all
+            ?: props.heroSlides
+            ?: props.newRelease
+            ?: props.newAdded
+            ?: props.justCompleted
+            .orEmpty()
+
+        return rawList.mapNotNull { tryParseJson<AnimeItem>(it?.toJson()) }
     }
 
     private fun animeObject(props: Props?): AnimeItem? {
@@ -150,21 +177,26 @@ class KuronimeProvider : MainAPI() {
     }
 
     private fun AnimeItem.toSearch(): SearchResponse? {
-        val link = href?.let { fixUrl(it) } ?: return null
-        val name = title?.trim()?.ifBlank { null } ?: return null
+        val rawLink = href ?: url ?: slug?.let { if (it.contains("episode")) "/$it" else "/anime/$it" }
+        val link = rawLink?.let { fixUrl(it) } ?: return null
+        val rawTitle = title ?: name ?: return null
+        val titleName = rawTitle.trim().ifBlank { null } ?: return null
         val item = this
-        return newAnimeSearchResponse(name, link, tvType(type)) {
-            posterUrl = item.poster
+        return newAnimeSearchResponse(titleName, link, tvType(type)) {
+            posterUrl = item.poster ?: item.thumbnail
             addSub(item.episode)
         }
     }
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        val query = request.data.let { if (it.isBlank()) "" else "?$it" }
-        val url = when {
-            request.data == "latest" -> if (page > 1) "$mainUrl/page/$page" else mainUrl
-            page > 1 -> "$mainUrl/anime/page/$page$query"
-            else -> "$mainUrl/anime$query"
+        val url = when (request.data) {
+            "latest" -> if (page > 1) "$mainUrl/page/$page" else mainUrl
+            "anime", "" -> if (page > 1) "$mainUrl/anime/page/$page" else "$mainUrl/anime"
+            else -> {
+                val category = request.data.substringBefore('?')
+                val query = if (request.data.contains('?')) "?" + request.data.substringAfter('?') else ""
+                if (page > 1) "$mainUrl/$category/page/$page$query" else "$mainUrl/$category$query"
+            }
         }
         val props = pageData(app.get(url).document)?.props
         val items = animeList(props).mapNotNull { it.toSearch() }.distinctBy { it.url }
@@ -191,7 +223,7 @@ class KuronimeProvider : MainAPI() {
             page = pageData(app.get(fixUrl(animeHref)).document) ?: throw ErrorLoadingException("No page data")
         }
         val anime = animeObject(page.props) ?: throw ErrorLoadingException("Anime not found")
-        val title = anime.title ?: throw ErrorLoadingException("Title not found")
+        val title = anime.title ?: anime.name ?: throw ErrorLoadingException("Title not found")
         val animeUrl = anime.href?.let { fixUrl(it) } ?: url
 
         val epList = page.props?.episodes
@@ -206,8 +238,8 @@ class KuronimeProvider : MainAPI() {
 
         return newAnimeLoadResponse(title, animeUrl, tvType(anime.type)) {
             engName = title
-            posterUrl = anime.poster
-            backgroundPosterUrl = anime.banner ?: anime.poster
+            posterUrl = anime.poster ?: anime.thumbnail
+            backgroundPosterUrl = anime.banner ?: anime.poster ?: anime.thumbnail
             year = anime.year
             plot = anime.description
             tags = anime.genres?.mapNotNull { it.label }
@@ -305,8 +337,8 @@ class KuronimeProvider : MainAPI() {
             }
 
             // 2. Mirror servers
-            serversToFetch.forEach { server ->
-                val host = server.host ?: return@forEach
+            for (server in serversToFetch) {
+                val host = server.host ?: continue
                 launch {
                     val mirrorUrl = fetchKuroApi(
                         slug,

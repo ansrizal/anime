@@ -21,8 +21,6 @@ import org.jsoup.nodes.Document
 import java.math.BigInteger
 import java.net.URLDecoder
 import java.net.URLEncoder
-import kotlin.collections.distinctBy
-import kotlin.collections.filter
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.interfaces.ECPublicKey
@@ -37,6 +35,9 @@ import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import kotlin.collections.distinctBy
+import kotlin.collections.filter
+import kotlin.text.substringAfter
+import kotlin.text.substringAfterLast
 
 private fun itagToQuality(itag: Int?): Int {
     return when (itag) {
@@ -848,10 +849,6 @@ class KuronimeProvider : MainAPI() {
                         val targetQuality = getQualityFromName(label) ?: Qualities.Unknown.value
 
                         when {
-                            // Blogger / Google Drive
-                            mirrorUrl.contains("blogger.com") || mirrorUrl.contains("/api/rs/blogger") || mirrorUrl.contains("blogspot.com") || mirrorUrl.contains("googlevideo.com") -> {
-                                extractBloggerStream(mirrorUrl, label, displayName, callback)
-                            }
                             // Nova direct MP4 files
                             mirrorUrl.contains("nova.storage") || mirrorUrl.contains("/api/filesystem/") -> {
                                 val novaId = mirrorUrl.substringAfter("/filesystem/", "").substringBefore("?", "")
@@ -955,6 +952,10 @@ class KuronimeProvider : MainAPI() {
                                         }
                                     }
                                 }
+                            }
+                            // Blogger / Google Drive
+                            mirrorUrl.contains("blogger.com") || mirrorUrl.contains("/api/rs/blogger") || mirrorUrl.contains("blogspot.com") || mirrorUrl.contains("googlevideo.com") -> {
+                                extractBloggerStream(mirrorUrl, label, displayName, callback)
                             }
                             // Generic M3U8
                             mirrorUrl.contains(".m3u8") -> {

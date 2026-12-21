@@ -1,33 +1,18 @@
 package com.kuronime
 
+import android.content.Context
+import com.lagradost.cloudstream3.extractors.*
 import com.lagradost.cloudstream3.plugins.CloudstreamPlugin
 import com.lagradost.cloudstream3.plugins.Plugin
-import com.lagradost.cloudstream3.extractors.*
-import android.content.Context
-import com.lagradost.cloudstream3.*
-import com.lagradost.cloudstream3.utils.*
 
 @CloudstreamPlugin
 class KuronimeProviderPlugin : Plugin() {
     override fun load(context: Context) {
         registerMainAPI(KuronimeProvider())
-        registerExtractorAPI(PixelDrain())
-        registerExtractorAPI(Gofile())
-        registerExtractorAPI(Krakenfiles())
-        registerExtractorAPI(Ryderjet())
-        registerExtractorAPI(VidHideHub())
-        registerExtractorAPI(VidHidePro1())
-        registerExtractorAPI(VidHidePro2())
-        registerExtractorAPI(VidHidePro3())
-        registerExtractorAPI(VidHidePro4())
-        registerExtractorAPI(VidHidePro5())
-        registerExtractorAPI(VidHidePro6())
-        registerExtractorAPI(Smoothpre())
-        registerExtractorAPI(Dhtpre())
-        registerExtractorAPI(Peytonepre())
-        registerExtractorAPI(VidHidePro())
-        registerExtractorAPI(Acefile())
-        registerExtractorAPI(Mp4Upload())
-        registerExtractorAPI(Mediafire())
+        try { registerExtractorAPI(PixelDrain()) } catch (_: Throwable) {}
+        try { registerExtractorAPI(Gofile()) } catch (_: Throwable) {}
+        try { registerExtractorAPI(Krakenfiles()) } catch (_: Throwable) {}
+        try { registerExtractorAPI(Mp4Upload()) } catch (_: Throwable) {}
+        try { registerExtractorAPI(Mediafire()) } catch (_: Throwable) {}
     }
 }

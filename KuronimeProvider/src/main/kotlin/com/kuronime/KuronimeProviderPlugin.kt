@@ -14,5 +14,6 @@ class KuronimeProviderPlugin : Plugin() {
         try { registerExtractorAPI(Krakenfiles()) } catch (_: Throwable) {}
         try { registerExtractorAPI(Mp4Upload()) } catch (_: Throwable) {}
         try { registerExtractorAPI(Mediafire()) } catch (_: Throwable) {}
+        try { registerExtractorAPI(BloggerExtractor()) } catch (_: Throwable) {}
     }
 }

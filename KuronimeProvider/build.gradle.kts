@@ -10,7 +10,7 @@ cloudstream {
     setRepo("https://github.com/ansrizal/anime")
     authors = listOf("Ans Rizal")
     description = "CloudStream 3 streaming provider extension module for KuronimeProvider"
-    version = 4
+    version = 6
 }
 
 android {

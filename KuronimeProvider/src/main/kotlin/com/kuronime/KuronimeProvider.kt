@@ -20,7 +20,6 @@ import org.jsoup.nodes.Document
 import java.math.BigInteger
 import java.net.URLDecoder
 import java.net.URLEncoder
-import kotlin.collections.distinctBy
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.interfaces.ECPublicKey
@@ -33,6 +32,7 @@ import javax.crypto.KeyAgreement
 import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
+import kotlin.collections.distinctBy
 
 private fun itagToQuality(itag: Int?): Int {
     return when (itag) {
@@ -228,7 +228,7 @@ class BloggerExtractor : ExtractorApi() {
                 it.contains("googlevideo.com/videoplayback") ||
                     it.contains("blogger.googleusercontent.com")
             }
-            .distinct()
+            .distinctBy { it }
             .map { videoUrl: String ->
                 ResolvedVideo(
                     videoUrl,
@@ -630,7 +630,8 @@ class KuronimeProvider : MainAPI() {
 
         // Direct googlevideo URL
         if (mirrorUrl.contains("googlevideo.com") || mirrorUrl.contains("googleusercontent.com")) {
-            val itag = Regex("[?&]itag=(\\d+)").find(mirrorUrl)?.groupValues?.get(1)?.toIntOrNull()
+            val itagStr = Regex("[?&]itag=(\\d+)").find(mirrorUrl)?.groupValues?.get(1)
+            val itag = itagStr?.toIntOrNull()
             val q = if (itag != null) itagToQuality(itag) else targetQuality
             callback(
                 newExtractorLink(
@@ -654,7 +655,8 @@ class KuronimeProvider : MainAPI() {
         val text = pageRes?.text ?: ""
 
         if (finalUrl.contains("googlevideo.com") || finalUrl.contains("googleusercontent.com")) {
-            val itag = Regex("[?&]itag=(\\d+)").find(finalUrl)?.groupValues?.get(1)?.toIntOrNull()
+            val itagStr = Regex("[?&]itag=(\\d+)").find(finalUrl)?.groupValues?.get(1)
+            val itag = itagStr?.toIntOrNull()
             val q = if (itag != null) itagToQuality(itag) else targetQuality
             callback(
                 newExtractorLink(
@@ -742,29 +744,21 @@ class KuronimeProvider : MainAPI() {
         )
 
         val defaultServers = listOf(
-            ServerItem(kind = "embed", host = "pixeldrain", label = "1080p"),
-            ServerItem(kind = "embed", host = "pixeldrain", label = "720p"),
-            ServerItem(kind = "embed", host = "pixeldrain", label = "480p"),
             ServerItem(kind = "embed", host = "blogger", label = "1080p"),
-            ServerItem(kind = "embed", host = "blogger", label = "720p"),
-            ServerItem(kind = "embed", host = "blogger", label = "480p"),
-            ServerItem(kind = "embed", host = "blogger", label = "360p"),
-            ServerItem(kind = "embed", host = "mp4upload", label = "1080p"),
-            ServerItem(kind = "embed", host = "mp4upload", label = "720p"),
-            ServerItem(kind = "embed", host = "mp4upload", label = "480p"),
             ServerItem(kind = "embed", host = "nova", label = "1080p"),
             ServerItem(kind = "embed", host = "nova", label = "720p"),
             ServerItem(kind = "embed", host = "nova", label = "480p"),
+            ServerItem(kind = "embed", host = "mp4upload", label = "1080p"),
+            ServerItem(kind = "embed", host = "pixeldrain", label = "1080p"),
             ServerItem(kind = "embed", host = "doodstream", label = "1080p"),
-            ServerItem(kind = "embed", host = "doodstream", label = "720p"),
-            ServerItem(kind = "embed", host = "doodstream", label = "480p"),
-            ServerItem(kind = "embed", host = "doodstream", label = "360p"),
             ServerItem(kind = "embed", host = "filelions", label = "1080p"),
-            ServerItem(kind = "embed", host = "filelions", label = "720p"),
-            ServerItem(kind = "embed", host = "filelions", label = "480p"),
         )
 
-        val serversToFetch = if (!serverList.isNullOrEmpty()) serverList else defaultServers
+        val serversToFetch = if (!serverList.isNullOrEmpty()) {
+            serverList
+        } else {
+            defaultServers
+        }
 
         coroutineScope {
             // 1. Primary Master Stream (KuroPlayer)

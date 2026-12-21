@@ -5,9 +5,9 @@ import android.webkit.CookieManager
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.lagradost.cloudstream3.*
-import com.lagradost.cloudstream3.network.CloudflareKiller
 import com.lagradost.cloudstream3.utils.*
 import com.lagradost.nicehttp.NiceResponse
+import okhttp3.Interceptor
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.URLDecoder
@@ -45,7 +45,16 @@ class MirainimeProvider : MainAPI() {
      * cf_clearance + User-Agent WebView, lalu otomatis memakainya di request berikutnya.
      * (Kelas "TurnstileInterceptor" pada kode lama tidak ada di CloudStream.)
      */
-    private val cloudflareKiller by lazy { CloudflareKiller() }
+    // Dimuat lewat refleksi: kelas ini ada di aplikasi CloudStream (bukan di library stub
+    // yang dipakai saat build), sehingga import langsung gagal dikompilasi.
+    private val cloudflareKiller: Interceptor? by lazy {
+        runCatching {
+            Class.forName("com.lagradost.cloudstream3.network.CloudflareKiller")
+                .getDeclaredConstructor()
+                .newInstance() as Interceptor
+        }.onFailure { Log.w("MirainimeProvider", "CloudflareKiller tidak tersedia: ${it.message}") }
+            .getOrNull()
+    }
 
     private val userAgent =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"

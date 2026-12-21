@@ -389,14 +389,14 @@ class KuronimeProvider : MainAPI() {
         val serversToFetch = if (!serverList.isNullOrEmpty()) serverList else defaultServers
 
         coroutineScope {
-            // 1. Primary Master Stream
+            // 1. Primary Master Stream (KuroPlayer)
             launch {
                 val streamUrl = fetchKuroApi(slug, "stream", emptyMap(), data, session)
                 if (!streamUrl.isNullOrBlank()) {
                     if (streamUrl.contains(".m3u8")) {
                         callback(
                             newExtractorLink(
-                                name,
+                                "Kuronime (Auto)",
                                 "$name Auto",
                                 streamUrl,
                                 ExtractorLinkType.M3U8
@@ -410,8 +410,8 @@ class KuronimeProvider : MainAPI() {
                                 callback(
                                     ExtractorLink(
                                         source = link.source,
-                                        name = link.name,
-                                        url = streamUrl,
+                                        name = "Kuronime ${link.name}",
+                                        url = link.url,
                                         referer = "$mainUrl/",
                                         quality = link.quality,
                                         type = ExtractorLinkType.M3U8,
@@ -426,7 +426,7 @@ class KuronimeProvider : MainAPI() {
                 }
             }
 
-            // 2. Mirror servers
+            // 2. Mirror servers (Nova, Mp4Upload, Pixeldrain, Doodstream, etc.)
             for (server in serversToFetch) {
                 val host = server.host ?: continue
                 launch {
@@ -444,7 +444,21 @@ class KuronimeProvider : MainAPI() {
                     if (!mirrorUrl.isNullOrBlank()) {
                         val displayName = host.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
                         val serverName = "$displayName ${server.label ?: ""}".trim()
-                        if (mirrorUrl.contains(".m3u8")) {
+
+                        if (mirrorUrl.contains("nova.storage") || mirrorUrl.contains("/api/filesystem/")) {
+                            callback(
+                                newExtractorLink(
+                                    name = serverName,
+                                    source = "$name ($displayName)",
+                                    url = mirrorUrl,
+                                    type = ExtractorLinkType.VIDEO
+                                ) {
+                                    this.referer = "$mainUrl/"
+                                    this.headers = headers
+                                    this.quality = getQualityFromName(server.label) ?: Qualities.Unknown.value
+                                }
+                            )
+                        } else if (mirrorUrl.contains(".m3u8")) {
                             callback(
                                 newExtractorLink(
                                     name = serverName,

@@ -752,6 +752,7 @@ class KuronimeProvider : MainAPI() {
             ServerItem(kind = "embed", host = "pixeldrain", label = "1080p"),
             ServerItem(kind = "embed", host = "doodstream", label = "1080p"),
             ServerItem(kind = "embed", host = "filelions", label = "1080p"),
+            ServerItem(kind = "embed", host = "streamwish", label = "1080p"),
         )
 
         val serversToFetch = if (!serverList.isNullOrEmpty()) {
@@ -943,8 +944,10 @@ class KuronimeProvider : MainAPI() {
                             }
                             // Generic Fallback
                             else -> {
-                                runCatching {
+                                val loaded = runCatching {
+                                    var count = 0
                                     loadExtractor(mirrorUrl, "$mainUrl/", subtitleCallback) { link ->
+                                        count++
                                         callback(
                                             ExtractorLink(
                                                 source = "$name ($displayName)",
@@ -957,6 +960,23 @@ class KuronimeProvider : MainAPI() {
                                             )
                                         )
                                     }
+                                    count > 0
+                                }.getOrDefault(false)
+
+                                if (!loaded) {
+                                    val isM3u8 = mirrorUrl.contains(".m3u8")
+                                    callback(
+                                        newExtractorLink(
+                                            name = serverName,
+                                            source = "$name ($displayName)",
+                                            url = mirrorUrl,
+                                            type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                                        ) {
+                                            this.referer = "$mainUrl/"
+                                            this.headers = headers
+                                            this.quality = targetQuality
+                                        }
+                                    )
                                 }
                             }
                         }

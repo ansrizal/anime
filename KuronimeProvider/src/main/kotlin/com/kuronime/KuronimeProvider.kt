@@ -505,6 +505,8 @@ class KuronimeProvider : MainAPI() {
                         when {
                             // Nova direct MP4 files
                             mirrorUrl.contains("nova.storage") || mirrorUrl.contains("/api/filesystem/") -> {
+                                val novaId = mirrorUrl.substringAfter("/filesystem/").substringBefore("?")
+                                val novaReferer = if (novaId.isNotEmpty()) "https://nova.storage/d/$novaId" else "https://nova.storage/"
                                 callback(
                                     newExtractorLink(
                                         name = serverName,
@@ -512,8 +514,12 @@ class KuronimeProvider : MainAPI() {
                                         url = mirrorUrl,
                                         type = ExtractorLinkType.VIDEO
                                     ) {
-                                        this.referer = "$mainUrl/"
-                                        this.headers = headers
+                                        this.referer = novaReferer
+                                        this.headers = mapOf(
+                                            "Referer" to novaReferer,
+                                            "User-Agent" to USER_AGENT,
+                                            "Origin" to "https://nova.storage"
+                                        )
                                         this.quality = targetQuality
                                     }
                                 )

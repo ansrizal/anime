@@ -25,6 +25,7 @@ import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.ECPoint
 import java.security.spec.ECPublicKeySpec
+import java.util.ArrayList
 import javax.crypto.Cipher
 import javax.crypto.KeyAgreement
 import javax.crypto.Mac
@@ -71,7 +72,7 @@ class KuronimeProvider : MainAPI() {
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     data class Props(
-        val anime: Any? = null, // a list/paginated object on archive pages, an object on anime/episode pages
+        val anime: Any? = null,
         val animes: Any? = null,
         val latest: Latest? = null,
         val episode: EpisodeDetail? = null,
@@ -143,31 +144,71 @@ class KuronimeProvider : MainAPI() {
         return tryParseJson<InertiaPage>(json)
     }
 
-    private fun animeList(props: Props?): List<AnimeItem> {
-        if (props == null) return emptyList()
+    private fun parseHtmlAnimeList(doc: Document): List<AnimeItem> {
+        val items = ArrayList<AnimeItem>()
+        for (article in doc.select("article")) {
+            val a = article.selectFirst("h3 a") ?: article.selectFirst("a[href]") ?: continue
+            val href = a.attr("href")
+            if (href.length == 0) continue
+            val img = article.selectFirst("img")
+            val alt = img?.attr("alt") ?: ""
+            val title = if (a.text().isNotEmpty()) a.text() else alt
+            if (title.length == 0) continue
+            val poster = img?.attr("src")?.let { if (it.isNotEmpty()) it else img.attr("data-src") }
+            val epText = article.selectFirst(".bg-type-tv, .bg-type-ona, [class*=bg-type]")?.text()
+                ?: article.text().let { Regex("""EP\s*(\d+)""", RegexOption.IGNORE_CASE).find(it)?.groupValues?.get(1) }
+            val epNum = epText?.let { Regex("[^0-9]").replace(it, "") }?.toIntOrNull()
+            items.add(
+                AnimeItem(
+                    title = title,
+                    href = href,
+                    poster = poster,
+                    thumbnail = poster,
+                    episode = epNum
+                )
+            )
+        }
+        if (items.isEmpty()) {
+            for (a in doc.select("a[href*=/anime/], a[href*=-episode-]")) {
+                val href = a.attr("href")
+                val title = if (a.attr("aria-label").isNotEmpty()) a.attr("aria-label") else a.text()
+                val img = a.selectFirst("img")
+                val poster = img?.attr("src")
+                if (title.length > 0 && href.length > 0) {
+                    items.add(AnimeItem(title = title, href = href, poster = poster))
+                }
+            }
+        }
+        return items
+    }
 
+    private fun animeList(props: Props?, doc: Document? = null): List<AnimeItem> {
         fun extractList(any: Any?): List<*>? = when (any) {
             is List<*> -> any
             is Map<*, *> -> (any["data"] as? List<*>) ?: (any["all"] as? List<*>)
             else -> null
         }
 
-        val rawList = extractList(props.anime)
-            ?: extractList(props.animes)
-            ?: props.latest?.all
-            ?: props.heroSlides
-            ?: props.newRelease
-            ?: props.newAdded
-            ?: props.justCompleted
-            ?: emptyList<Any>()
+        val rawList = if (props != null) {
+            extractList(props.anime)
+                ?: extractList(props.animes)
+                ?: props.latest?.all
+                ?: props.heroSlides
+                ?: props.newRelease
+                ?: props.newAdded
+                ?: props.justCompleted
+        } else null
 
-        return rawList.mapNotNull { item ->
+        val parsed = rawList?.mapNotNull { item ->
             when (item) {
                 is AnimeItem -> item
                 null -> null
                 else -> tryParseJson<AnimeItem>(item.toJson())
             }
-        }
+        }.orEmpty()
+
+        if (parsed.isNotEmpty()) return parsed
+        return doc?.let { parseHtmlAnimeList(it) }.orEmpty()
     }
 
     private fun animeObject(props: Props?): AnimeItem? {
@@ -186,7 +227,7 @@ class KuronimeProvider : MainAPI() {
         val rawLink = href ?: url ?: slug?.let { if (it.contains("episode")) "/$it" else "/anime/$it" }
         val link = rawLink?.let { fixUrl(it) } ?: return null
         val rawTitle = title ?: name ?: return null
-        val titleName = rawTitle.trim().ifBlank { null } ?: return null
+        val titleName = rawTitle.trim().ifEmpty { null } ?: return null
         val item = this
         return newAnimeSearchResponse(titleName, link, tvType(type)) {
             posterUrl = item.poster ?: item.thumbnail
@@ -204,8 +245,9 @@ class KuronimeProvider : MainAPI() {
                 if (page > 1) "$mainUrl/$category/page/$page$query" else "$mainUrl/$category$query"
             }
         }
-        val props = pageData(app.get(url).document)?.props
-        val items = animeList(props).mapNotNull { it.toSearch() }.distinctBy { it.url }
+        val doc = app.get(url).document
+        val props = pageData(doc)?.props
+        val items = animeList(props, doc).mapNotNull { it.toSearch() }.distinctBy { it.url }
 
         val pagination = props?.pagination ?: (props?.anime as? Map<*, *>)?.let { tryParseJson<Pagination>(it.toJson()) }
         val currentPageNum = pagination?.actualPage ?: page
@@ -217,22 +259,49 @@ class KuronimeProvider : MainAPI() {
 
     override suspend fun search(query: String): List<SearchResponse> {
         val q = URLEncoder.encode(query, "UTF-8")
-        return animeList(pageData(app.get("$mainUrl/anime?q=$q").document)?.props)
+        val doc = app.get("$mainUrl/anime?q=$q").document
+        return animeList(pageData(doc)?.props, doc)
             .mapNotNull { it.toSearch() }
     }
 
     override suspend fun load(url: String): LoadResponse {
-        var page = pageData(app.get(url).document) ?: throw ErrorLoadingException("No page data")
+        val doc = app.get(url).document
+        var page = pageData(doc)
+
+        // HTML fallback for load
+        if (page?.props == null) {
+            val title = doc.selectFirst("h1")?.text()?.trim() ?: doc.title().substringBefore(" Sub")
+            val poster = doc.selectFirst("img[src*=kuroni], img[src*=images]")?.attr("src")
+            val desc = doc.selectFirst(".description, .synopsis, p")?.text()
+            val episodes = doc.select("ol li a, ul li a, .episode-list a, a[href*=-episode-]").mapNotNull { a ->
+                val href = a.attr("href")
+                if (href.isEmpty()) return@mapNotNull null
+                val epNum = Regex("[^0-9]").replace(a.text(), "").toIntOrNull()
+                newEpisode(fixUrl(href)) {
+                    this.name = a.text()
+                    this.episode = epNum
+                }
+            }.distinctBy { it.data }
+
+            return newAnimeLoadResponse(title, url, TvType.Anime) {
+                posterUrl = poster
+                plot = desc
+                addEpisodes(DubStatus.Subbed, episodes)
+            }
+        }
+
         // Episode links (from "Episode Terbaru") open the anime they belong to.
         if (page.component?.lowercase()?.contains("episode") == true) {
-            val animeHref = animeObject(page.props)?.href ?: throw ErrorLoadingException("Anime not found")
-            page = pageData(app.get(fixUrl(animeHref)).document) ?: throw ErrorLoadingException("No page data")
+            val animeHref = animeObject(page.props)?.href
+            if (animeHref != null) {
+                page = pageData(app.get(fixUrl(animeHref)).document) ?: page
+            }
         }
-        val anime = animeObject(page.props) ?: throw ErrorLoadingException("Anime not found")
-        val title = anime.title ?: anime.name ?: throw ErrorLoadingException("Title not found")
-        val animeUrl = anime.href?.let { fixUrl(it) } ?: url
+        val anime = animeObject(page.props)
+        val title = anime?.title ?: anime?.name ?: page.props?.episode?.title ?: doc.selectFirst("h1")?.text() ?: "Anime"
+        val animeUrl = anime?.href?.let { fixUrl(it) } ?: url
 
-        val rawEpisodes: List<*>? = when (val ep = page.props?.episodes ?: anime.episodes) {
+        val rawEpisodes: List<*>? = when (val ep = page.props?.episodes ?: anime?.episodes) {
             is List<*> -> ep
             is Map<*, *> -> ep["data"] as? List<*>
             else -> null
@@ -246,7 +315,7 @@ class KuronimeProvider : MainAPI() {
             }
         }.distinctBy { it.data }.sortedBy { it.episode }
 
-        val genreList: List<String>? = when (val g = anime.genres) {
+        val genreList: List<String>? = when (val g = anime?.genres) {
             is List<*> -> g.mapNotNull {
                 when (it) {
                     is String -> it
@@ -257,20 +326,20 @@ class KuronimeProvider : MainAPI() {
             else -> null
         }
 
-        return newAnimeLoadResponse(title, animeUrl, tvType(anime.type)) {
+        return newAnimeLoadResponse(title, animeUrl, tvType(anime?.type)) {
             engName = title
-            posterUrl = anime.poster ?: anime.thumbnail
-            backgroundPosterUrl = anime.banner ?: anime.poster ?: anime.thumbnail
-            year = anime.year
-            plot = anime.description
+            posterUrl = anime?.poster ?: anime?.thumbnail
+            backgroundPosterUrl = anime?.banner ?: anime?.poster ?: anime?.thumbnail
+            year = anime?.year
+            plot = anime?.description
             tags = genreList
-            showStatus = when (anime.status?.lowercase()) {
+            showStatus = when (anime?.status?.lowercase()) {
                 "ongoing" -> ShowStatus.Ongoing
                 "completed" -> ShowStatus.Completed
                 else -> null
             }
-            anime.score?.let { score = Score.from10(it) }
-            addTrailer(anime.trailer)
+            anime?.score?.let { score = Score.from10(it) }
+            addTrailer(anime?.trailer)
             addEpisodes(DubStatus.Subbed, episodes)
         }
     }

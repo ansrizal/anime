@@ -59,6 +59,55 @@ class MirainimeProvider : MainAPI() {
     private val userAgent =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
+    /** Cookie Cloudflare (cf_clearance dll.) yang sudah disimpan CloudflareKiller / WebView. */
+    private fun cfCookieHeader(): String {
+        val fromKiller = runCatching {
+            val cls = Class.forName("com.lagradost.cloudstream3.network.CloudflareKiller")
+            val comp = cls.getField("Companion").get(null)
+            @Suppress("UNCHECKED_CAST")
+            val map = comp.javaClass.getMethod("getSavedCookies").invoke(comp) as Map<String, Map<String, String>>
+            map[java.net.URI(mainUrl).host]
+        }.getOrNull()
+        val pairs = if (!fromKiller.isNullOrEmpty()) fromKiller else runCatching {
+            parseCookieString(CookieManager.getInstance().getCookie(mainUrl) ?: "")
+        }.getOrDefault(emptyMap())
+        return pairs.filterKeys { it.startsWith("cf_") || it.startsWith("__cf") }
+            .entries.joinToString("; ") { "${it.key}=${it.value}" }
+    }
+
+    private fun webViewUserAgent(): String? = runCatching {
+        val cls = Class.forName("com.lagradost.cloudstream3.network.WebViewResolver")
+        val comp = cls.getField("Companion").get(null)
+        comp.javaClass.getMethod("getWebViewUserAgent").invoke(comp) as String?
+    }.getOrNull()
+
+    /**
+     * PENYEBAB "LOADING TERUS": respons 403 dari /streams (gerbang iklan) juga berasal dari
+     * Cloudflare, sehingga CloudflareKiller mengira itu tantangan dan membuka WebView 60 detik
+     * untuk SETIAP endpoint. Maka request XHR (JSON) tidak lewat CloudflareKiller; cukup
+     * dibawakan cookie cf_clearance + User-Agent WebView yang sama. Hanya halaman HTML yang
+     * lewat CloudflareKiller.
+     */
+    private val smartInterceptor: Interceptor? by lazy {
+        val killer = cloudflareKiller
+        if (killer == null) null else Interceptor { chain ->
+            val req = chain.request()
+            if (req.header("X-Requested-With") == "XMLHttpRequest") {
+                val b = req.newBuilder()
+                val cf = cfCookieHeader()
+                if (cf.isNotBlank()) {
+                    val merged = listOf(req.header("Cookie").orEmpty(), cf).filter { it.isNotBlank() }
+                        .joinToString("; ")
+                    b.header("Cookie", merged)
+                }
+                webViewUserAgent()?.let { b.header("User-Agent", it) }
+                chain.proceed(b.build())
+            } else {
+                killer.intercept(chain)
+            }
+        }
+    }
+
     // JANGAN set User-Agent di request yang lewat CloudflareKiller:
     // cf_clearance terikat pada UA WebView, UA berbeda = 403 lagi.
     private val pageHeaders: Map<String, String>
@@ -90,10 +139,10 @@ class MirainimeProvider : MainAPI() {
     private fun String.encodeUri(): String = URLEncoder.encode(this, "UTF-8")
 
     private suspend fun getDoc(url: String): Document {
-        var res = app.get(url, headers = pageHeaders, interceptor = cloudflareKiller)
+        var res = app.get(url, headers = pageHeaders, interceptor = smartInterceptor)
         if (res.code == 403 || res.code == 503) {
             // Coba sekali lagi setelah CloudflareKiller menyimpan cookie.
-            res = app.get(url, headers = pageHeaders, interceptor = cloudflareKiller)
+            res = app.get(url, headers = pageHeaders, interceptor = smartInterceptor)
         }
         return res.document
     }
@@ -205,7 +254,7 @@ class MirainimeProvider : MainAPI() {
                     "Accept" to "application/json",
                     "X-Requested-With" to "XMLHttpRequest"
                 ),
-                interceptor = cloudflareKiller
+                interceptor = smartInterceptor
             )
             val root = jsonMapper.readTree(res.text)
             val arr: JsonNode = when {
@@ -328,7 +377,7 @@ class MirainimeProvider : MainAPI() {
             val firstEpUrl = document.selectFirst("a[href*=\"/episode/\"]")?.attr("href")?.let { fixUrl(it) }
                 ?: "$mainUrl/anime/$slug/episode/1"
             try {
-                val res = app.get(firstEpUrl, headers = pageHeaders, interceptor = cloudflareKiller)
+                val res = app.get(firstEpUrl, headers = pageHeaders, interceptor = smartInterceptor)
                 parsePlayerOptions(res.text)
             } catch (_: Exception) {
             }
@@ -470,7 +519,7 @@ class MirainimeProvider : MainAPI() {
                 url,
                 headers = pageHeaders + extra,
                 cookies = cookieJar.toMap(),
-                interceptor = cloudflareKiller
+                interceptor = smartInterceptor
             )
             cookieJar.putAll(res.cookies)
             return res
@@ -482,7 +531,7 @@ class MirainimeProvider : MainAPI() {
                 headers = pageHeaders + extra,
                 cookies = cookieJar.toMap(),
                 json = body,
-                interceptor = cloudflareKiller
+                interceptor = smartInterceptor
             )
             cookieJar.putAll(res.cookies)
             return res
@@ -566,7 +615,7 @@ class MirainimeProvider : MainAPI() {
             }
             if (fixHref.contains("mirainime.com") && !isDirectVideoUrl(fixHref)) {
                 try {
-                    val res = app.get(fixHref, headers = pageHeaders, interceptor = cloudflareKiller)
+                    val res = app.get(fixHref, headers = pageHeaders, interceptor = smartInterceptor)
                     if (res.url.isNotBlank() && res.url != fixHref && res.url.startsWith("http")) return res.url
                 } catch (_: Exception) {
                 }
@@ -761,8 +810,8 @@ class MirainimeProvider : MainAPI() {
                     dbg("GET ${res.code} $endpoint")
                     if (res.code == 401 || res.code == 403) {
                         // Bisa gerbang iklan, bisa Cloudflare; kalau JSON -> gerbang.
-                        if (res.text.trim().startsWith("{")) gateRequired = true
-                        continue
+                        gateRequired = true
+                        break
                     }
                     if (res.code < 400) processStreamJson(res.text, epPageUrl)
                 } catch (e: Exception) {
@@ -784,7 +833,7 @@ class MirainimeProvider : MainAPI() {
         }
 
         // ---------- 4. Halaman embed (/embed/slug/ep) ----------
-        if (!foundLinks) {
+        if (!foundLinks && !gateRequired) {
             val embedUrls = slugs.map { "$mainUrl/embed/$it/$epNum" }.distinct()
             for (embedUrl in embedUrls) {
                 try {
@@ -828,7 +877,7 @@ class MirainimeProvider : MainAPI() {
         }
 
         // ---------- 5. Halaman download ----------
-        if (!foundLinks) {
+        if (!foundLinks && !gateRequired) {
             val downloadUrls = (listOfNotNull(downloadUrlFromPage) +
                     slugs.map { "$mainUrl/anime/$it/episode/$epNum/download" }).distinct()
             for (dlUrl in downloadUrls) {

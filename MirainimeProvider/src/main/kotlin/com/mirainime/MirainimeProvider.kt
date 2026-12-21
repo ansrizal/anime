@@ -797,6 +797,7 @@ class MirainimeProvider : MainAPI() {
         }
 
         var gateRequired = false
+        var gatePassedByUser = false
 
         /**
          * Memproses respons /streams. Format asli (lihat stream_respon):
@@ -957,8 +958,10 @@ class MirainimeProvider : MainAPI() {
                     dbg("GET ${res.code} $endpoint")
                     if (res.code == 401 || res.code == 403) {
                         // Bisa gerbang iklan, bisa Cloudflare; kalau JSON -> gerbang.
+                        val body = res.text.replace(Regex("\\s+"), " ").take(220)
+                        dbg("  body: $body | server=${res.headers["server"]} cookies=${cookieJar.keys}")
                         gateRequired = true
-                        break
+                        if (gatePassedByUser) continue else break
                     }
                     if (res.code < 400) processStreamJson(res.text, epPageUrl)
                 } catch (e: Exception) {
@@ -978,6 +981,17 @@ class MirainimeProvider : MainAPI() {
                 cookies.filterKeys { !it.startsWith("cf_") && !it.startsWith("__cf") }
                     .forEach { (k, v) -> cookieJar[k] = v }
                 gateRequired = false
+                gatePassedByUser = true
+                // Ambil ulang halaman episode DENGAN sesi baru -> token stream & pass terbaru.
+                runCatching {
+                    val fresh = sGet(epPageUrl)
+                    dbg("episode page (sesudah gerbang) ${fresh.code} cookies=${cookieJar.keys}")
+                    if (fresh.code < 400) {
+                        epDocHtml = fresh.text
+                        parsePage(epDocHtml, fresh.document)
+                        dbg("pass-until=$passUntil sekarang=${System.currentTimeMillis() / 1000} stream-token=${xStreamToken?.take(18)}")
+                    }
+                }
                 tryStreamEndpoints()
             }
         }

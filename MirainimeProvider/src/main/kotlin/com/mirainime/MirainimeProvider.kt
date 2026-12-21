@@ -28,6 +28,8 @@ import java.io.ByteArrayInputStream
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class MirainimeProvider : MainAPI() {
     override var mainUrl = "https://mirainime.com"
@@ -278,6 +280,18 @@ class MirainimeProvider : MainAPI() {
         }
         return result
     }
+
+    // Sesi yang sudah lolos gerbang disimpan di sini agar pemutaran berikutnya (ganti episode,
+    // muat ulang link yang kedaluwarsa) TIDAK memunculkan popup lagi selama pass (120 menit) hidup.
+    @Volatile private var savedSession: Map<String, String> = emptyMap()
+    @Volatile private var lastCancelMs = 0L
+    private val gateMutex = Mutex()
+
+    /** Cookie sesi (non-Cloudflare) yang dipegang WebView, termasuk hasil verifikasi pengguna. */
+    private fun webSessionCookies(): Map<String, String> = runCatching {
+        parseCookieString(CookieManager.getInstance().getCookie(mainUrl) ?: "")
+            .filterKeys { !it.startsWith("cf_") && !it.startsWith("__cf") }
+    }.getOrDefault(emptyMap())
 
     private fun dbg(msg: String) {
         Log.d("MirainimeProvider", msg)
@@ -655,6 +669,7 @@ class MirainimeProvider : MainAPI() {
         // CloudStream tidak menyimpan cookie otomatis, jadi kita bawa sendiri di setiap request.
         val cookieJar = mutableMapOf<String, String>()
         cookieJar.putAll(parseCookieString(userCookie))
+        cookieJar.putAll(savedSession)
 
         fun xsrfFromCookie(): String? =
             cookieJar["XSRF-TOKEN"]?.let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrNull() }
@@ -971,29 +986,52 @@ class MirainimeProvider : MainAPI() {
             }
         }
 
+        suspend fun refreshWithSession() {
+            runCatching {
+                val fresh = sGet(epPageUrl)
+                if (fresh.code < 400) {
+                    epDocHtml = fresh.text
+                    parsePage(epDocHtml, fresh.document)
+                }
+                dbg("pass-until=$passUntil sekarang=${System.currentTimeMillis() / 1000} cookies=${cookieJar.keys}")
+            }
+        }
+
         tryStreamEndpoints()
 
         if (!foundLinks && gateRequired) {
-            dbg("Gerbang iklan tertutup -> membuka dialog untuk pengguna")
-            val cookies = passGateWithUser(epPageUrl)
-            if (cookies != null) {
-                // cf_* ditangani smartInterceptor; sisanya (laravel_session, XSRF-TOKEN, ...) kita bawa.
-                cookies.filterKeys { !it.startsWith("cf_") && !it.startsWith("__cf") }
-                    .forEach { (k, v) -> cookieJar[k] = v }
+            // Satu dialog pada satu waktu; pemanggil lain menunggu lalu memakai sesi hasilnya.
+            gateMutex.withLock {
+                // Langkah 1 (tanpa popup): WebView mungkin sudah punya sesi yang lolos gerbang.
+                cookieJar.putAll(webSessionCookies())
                 gateRequired = false
                 gatePassedByUser = true
-                // Ambil ulang halaman episode DENGAN sesi baru -> token stream & pass terbaru.
-                runCatching {
-                    val fresh = sGet(epPageUrl)
-                    dbg("episode page (sesudah gerbang) ${fresh.code} cookies=${cookieJar.keys}")
-                    if (fresh.code < 400) {
-                        epDocHtml = fresh.text
-                        parsePage(epDocHtml, fresh.document)
-                        dbg("pass-until=$passUntil sekarang=${System.currentTimeMillis() / 1000} stream-token=${xStreamToken?.take(18)}")
+                refreshWithSession()
+                tryStreamEndpoints()
+
+                // Langkah 2: popup hanya bila sesi memang belum/tidak lagi lolos gerbang.
+                val recentlyCancelled = System.currentTimeMillis() - lastCancelMs < 60_000L
+                if (!foundLinks && gateRequired && !recentlyCancelled) {
+                    dbg("Pass tidak ada/kedaluwarsa -> membuka dialog verifikasi")
+                    val cookies = passGateWithUser(epPageUrl)
+                    if (cookies == null) {
+                        lastCancelMs = System.currentTimeMillis()
+                    } else {
+                        cookies.filterKeys { !it.startsWith("cf_") && !it.startsWith("__cf") }
+                            .forEach { (k, v) -> cookieJar[k] = v }
+                        gateRequired = false
+                        refreshWithSession()
+                        tryStreamEndpoints()
                     }
                 }
-                tryStreamEndpoints()
             }
+        }
+
+        // Simpan sesi yang terbukti berhasil untuk pemutaran berikutnya.
+        if (foundLinks) {
+            savedSession = cookieJar.filterKeys { !it.startsWith("cf_") && !it.startsWith("__cf") }.toMap()
+        } else if (gateRequired) {
+            savedSession = emptyMap()
         }
 
         if (!foundLinks && (gateRequired || passUntil <= System.currentTimeMillis() / 1000)) {
